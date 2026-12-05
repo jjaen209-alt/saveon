@@ -2,7 +2,7 @@
 import { spawnSync } from "node:child_process";
 
 const steps = [
-  { name: "타입 검사", cmd: "npx tsc --noEmit", detail: () => "" },
+  { name: "타입 검사", cmd: "npm run typecheck", detail: () => "" },
   {
     name: "코드 점검",
     cmd: "npx eslint src tests",
