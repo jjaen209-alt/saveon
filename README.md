@@ -56,7 +56,8 @@ npm run dev                   # http://localhost:3000
 ## 테스트
 
 ```bash
-npm test
+npm run check   # 타입 검사 + 코드 점검 + 테스트를 한 번에 실행하고 결과를 요약
+npm test        # 테스트만 실행
 ```
 
 - `tests/unit/` — 날짜·구독 탐지·CSV·집계·검증·구매 분석·오류 처리 단위 테스트 (DB 불필요)

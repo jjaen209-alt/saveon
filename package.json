@@ -16,6 +16,7 @@
     "db:seed": "tsx prisma/seed.ts",
     "db:studio": "prisma studio",
     "test": "vitest run",
+    "check": "node scripts/check.mjs",
     "test:e2e": "playwright test"
   },
   "dependencies": {
