@@ -53,6 +53,18 @@ npm run dev                   # http://localhost:3000
 | `npm run db:deploy` | 마이그레이션 적용 (운영) |
 | `npm run db:studio` | DB 브라우저 |
 
+## 테스트
+
+```bash
+npm test
+```
+
+- `tests/unit/` — 날짜·구독 탐지·CSV·집계·검증·구매 분석·오류 처리 단위 테스트 (DB 불필요)
+- `tests/integration/authorization.test.ts` — **권한 검사**. 실제 라우트 핸들러와 로컬 DB로 "사용자 B가 사용자 A의 데이터를 읽거나 수정·삭제할 수 없는지", 미인증 요청이 모두 401인지, 구매 분석의 연타·일일 한도가 지켜지는지 확인합니다. Claude 호출은 모의(mock) 처리하므로 API 비용이 들지 않습니다.
+  - **안전장치**: `DATABASE_URL`이 `localhost`가 아니면(운영·Neon DB 등) 이 테스트를 자동으로 건너뜁니다. DB가 없거나 마이그레이션이 적용되지 않은 경우에도 건너뜁니다.
+  - 테스트가 만든 사용자(`authz-test-*`)는 종료 시 삭제됩니다.
+  - 실행 전 로컬 DB가 떠 있어야 합니다 (`npm run db:dev`, `npx prisma migrate deploy`).
+
 ## 배포 (Vercel + Neon)
 
 1. Neon에서 프로젝트를 만들고 연결 문자열을 복사합니다.

@@ -1,0 +1,475 @@
+/**
+ * 권한 검사 통합 테스트
+ *
+ * 실제 라우트 핸들러를 호출하고 실제(로컬) DB 를 사용한다. 로그인 상태만 모의(mock)한다.
+ *  - 시나리오: 사용자 A 가 데이터를 가지고 있고, 사용자 B(공격자)가 A 의 데이터를 읽거나 바꾸려 시도한다.
+ *  - 안전장치: DATABASE_URL 이 localhost 가 아니면 전체를 건너뛴다 (운영 DB 보호).
+ *  - 테스트가 만든 사용자(authz-test-*)는 종료 시 삭제된다.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { checkTestDb } from "../helpers/db";
+
+const session = vi.hoisted(() => ({ userId: null as string | null }));
+
+vi.mock("@/lib/auth", async () => {
+  const { ApiError } = await import("@/lib/api");
+  return {
+    requireUserId: async () => {
+      if (!session.userId) throw new ApiError(401, "로그인이 필요합니다.");
+      return session.userId;
+    },
+  };
+});
+
+// Claude 호출은 모의 (비용·외부 의존 제거). 권한/한도 로직만 검증한다.
+vi.mock("@/lib/ai/purchase", () => ({ analyzePurchase: vi.fn() }));
+vi.mock("@/lib/ai/claude", () => ({ AI_MODEL: "test-model", analyzeSpending: vi.fn() }));
+
+import bcrypt from "bcryptjs";
+import { prisma } from "@/lib/db";
+import { analyzePurchase } from "@/lib/ai/purchase";
+import { currentMonthKey, toDateKey, todayKST, addDays } from "@/lib/dates";
+import * as txList from "@/app/api/transactions/route";
+import * as txOne from "@/app/api/transactions/[id]/route";
+import * as txImport from "@/app/api/transactions/import/route";
+import * as subList from "@/app/api/subscriptions/route";
+import * as subOne from "@/app/api/subscriptions/[id]/route";
+import * as purList from "@/app/api/purchases/route";
+import * as purOne from "@/app/api/purchases/[id]/route";
+import * as goals from "@/app/api/goals/route";
+import * as cats from "@/app/api/categories/route";
+import * as dash from "@/app/api/dashboard/route";
+import * as sample from "@/app/api/sample/route";
+import * as me from "@/app/api/me/route";
+import * as aiReports from "@/app/api/ai/reports/route";
+import * as aiAnalyze from "@/app/api/ai/analyze/route";
+
+const dbCheck = await checkTestDb();
+if (!dbCheck.ok) console.warn(`[권한 검사 테스트 건너뜀] ${dbCheck.reason}`);
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Handler = (req: Request, ctx?: any) => Promise<Response>;
+
+async function call(handler: Handler, method: string, path: string, opts: { body?: unknown; params?: Record<string, string>; rawBody?: string } = {}) {
+  const hasBody = opts.body !== undefined || opts.rawBody !== undefined;
+  const req = new Request(`http://localhost${path}`, {
+    method,
+    headers: hasBody ? { "Content-Type": "application/json" } : undefined,
+    body: opts.rawBody ?? (opts.body !== undefined ? JSON.stringify(opts.body) : undefined),
+  });
+  const res = await handler(req, opts.params ? { params: Promise.resolve(opts.params) } : undefined);
+  const body = await res.json().catch(() => null);
+  return { status: res.status, body };
+}
+
+const as = (userId: string | null) => {
+  session.userId = userId;
+};
+
+const TAG = `authz-test-${Date.now()}`;
+const today = toDateKey(todayKST());
+const month = currentMonthKey();
+const A_CAT_NAME = "AUTHZ-A-전용카테고리";
+
+const FAKE_ANALYSIS = {
+  itemName: "테스트 상품",
+  price: 50000,
+  verdict: "보류",
+  summary: "요약",
+  necessity: { score: 3, comment: "c" },
+  valueForMoney: { score: 3, comment: "c" },
+  budgetImpact: { level: "보통", comment: "c", percentOfMonthlySpending: 5 },
+  duplication: { level: "낮음", comment: "c" },
+  priority: { level: "보통", comment: "c" },
+  considerations: ["a"],
+  alternatives: [],
+  suggestedWaitDays: null,
+};
+
+type Fx = { userA: string; userB: string; userC: string; catA: string; txA: string; txSampleA: string; subA: string; purA: string };
+const fx = {} as Fx;
+
+async function makeUser(label: string) {
+  const u = await prisma.user.create({ data: { email: `${TAG}-${label}@saveon.test`, name: `권한테스트${label}`, passwordHash: await bcrypt.hash("x", 4) } });
+  return u.id;
+}
+
+describe.skipIf(!dbCheck.ok)("권한 검사: 사용자 간 데이터 격리", () => {
+  beforeAll(async () => {
+    await prisma.user.deleteMany({ where: { email: { startsWith: "authz-test-" } } }); // 이전 실행의 잔여물 정리
+    fx.userA = await makeUser("A");
+    fx.userB = await makeUser("B");
+    fx.userC = await makeUser("C");
+
+    const catA = await prisma.category.create({ data: { userId: fx.userA, name: A_CAT_NAME, color: "#112233" } });
+    fx.catA = catA.id;
+    const tx = await prisma.transaction.create({ data: { userId: fx.userA, date: new Date(today), amount: 12345, merchant: "A전용상점", categoryId: catA.id } });
+    fx.txA = tx.id;
+    const sampleTx = await prisma.transaction.create({ data: { userId: fx.userA, date: new Date(today), amount: 777, merchant: "A샘플", isSample: true } });
+    fx.txSampleA = sampleTx.id;
+    const sub = await prisma.subscription.create({ data: { userId: fx.userA, name: "A구독", amount: 9900, nextBillingDate: new Date(toDateKey(addDays(todayKST(), 20))) } });
+    fx.subA = sub.id;
+    const pur = await prisma.purchaseAnalysis.create({
+      data: { userId: fx.userA, input: "A의 구매 문의", itemName: "A상품", price: 100000, verdict: "보류", result: FAKE_ANALYSIS, model: "test" },
+    });
+    fx.purA = pur.id;
+    await prisma.savingGoal.create({ data: { userId: fx.userA, month, targetAmount: 1_000_000 } });
+    await prisma.aiReport.create({ data: { userId: fx.userA, month, kind: "ANALYSIS", result: { headline: "A의 분석" }, model: "test" } });
+  }, 30_000);
+
+  afterAll(async () => {
+    as(null);
+    await prisma.user.deleteMany({ where: { email: { startsWith: "authz-test-" } } });
+    await prisma.$disconnect();
+  });
+
+  beforeEach(() => {
+    as(null);
+    vi.mocked(analyzePurchase).mockReset();
+    vi.mocked(analyzePurchase).mockResolvedValue(FAKE_ANALYSIS as never);
+  });
+
+  // ───────────────────────────── 미인증 ─────────────────────────────
+  describe("로그인하지 않으면 모든 API 가 401", () => {
+    const cases: [string, Handler, string, string, { body?: unknown; params?: Record<string, string> }?][] = [
+      ["GET 거래 목록", txList.GET, "GET", "/api/transactions"],
+      ["POST 거래 추가", txList.POST, "POST", "/api/transactions", { body: { date: "2026-12-01", amount: 1000, merchant: "x" } }],
+      ["PATCH 거래", txOne.PATCH, "PATCH", "/api/transactions/x", { body: { amount: 1 }, params: { id: "x" } }],
+      ["DELETE 거래", txOne.DELETE, "DELETE", "/api/transactions/x", { params: { id: "x" } }],
+      ["POST CSV 가져오기", txImport.POST, "POST", "/api/transactions/import", { body: { rows: [{ date: "2026-12-01", amount: "1", merchant: "x" }] } }],
+      ["GET 정기 결제", subList.GET, "GET", "/api/subscriptions"],
+      ["POST 정기 결제", subList.POST, "POST", "/api/subscriptions", { body: { name: "x", amount: 1, nextBillingDate: "2026-12-01" } }],
+      ["PATCH 정기 결제", subOne.PATCH, "PATCH", "/api/subscriptions/x", { body: { amount: 1 }, params: { id: "x" } }],
+      ["DELETE 정기 결제", subOne.DELETE, "DELETE", "/api/subscriptions/x", { params: { id: "x" } }],
+      ["GET 구매 분석", purList.GET, "GET", "/api/purchases"],
+      ["POST 구매 분석", purList.POST, "POST", "/api/purchases", { body: { text: "에어팟 29만원 살까 말까" } }],
+      ["PATCH 구매 분석", purOne.PATCH, "PATCH", "/api/purchases/x", { body: { status: "WISHLIST" }, params: { id: "x" } }],
+      ["DELETE 구매 분석", purOne.DELETE, "DELETE", "/api/purchases/x", { params: { id: "x" } }],
+      ["GET 목표", goals.GET, "GET", "/api/goals"],
+      ["PUT 목표", goals.PUT, "PUT", "/api/goals", { body: { month: "2026-12", targetAmount: 1000 } }],
+      ["DELETE 목표", goals.DELETE, "DELETE", `/api/goals?month=${month}`],
+      ["GET 카테고리", cats.GET, "GET", "/api/categories"],
+      ["POST 카테고리", cats.POST, "POST", "/api/categories", { body: { name: "x" } }],
+      ["GET 대시보드", dash.GET, "GET", "/api/dashboard"],
+      ["POST 샘플 불러오기", sample.POST, "POST", "/api/sample"],
+      ["DELETE 샘플 삭제", sample.DELETE, "DELETE", "/api/sample"],
+      ["GET 내 정보", me.GET, "GET", "/api/me"],
+      ["DELETE 회원 탈퇴", me.DELETE, "DELETE", "/api/me"],
+      ["GET AI 분석 이력", aiReports.GET, "GET", "/api/ai/reports"],
+      ["POST AI 분석", aiAnalyze.POST, "POST", "/api/ai/analyze", { body: {} }],
+    ];
+
+    it.each(cases)("%s", async (_name, handler, method, path, opts) => {
+      const r = await call(handler, method, path, opts);
+      expect(r.status).toBe(401);
+      expect(JSON.stringify(r.body)).not.toContain("A전용상점");
+    });
+
+    it("인증 실패 시 Claude 를 호출하지 않는다 (비용 보호)", async () => {
+      await call(purList.POST, "POST", "/api/purchases", { body: { text: "에어팟 29만원 살까 말까" } });
+      expect(analyzePurchase).not.toHaveBeenCalled();
+    });
+  });
+
+  // ───────────────────────────── 소비 내역 ─────────────────────────────
+  describe("소비 내역", () => {
+    it("소유자는 자신의 내역을 조회할 수 있다 (기준선)", async () => {
+      as(fx.userA);
+      const r = await call(txList.GET, "GET", "/api/transactions?sample=exclude");
+      expect(r.status).toBe(200);
+      expect(r.body.items.map((i: { id: string }) => i.id)).toContain(fx.txA);
+    });
+
+    it("다른 사용자의 목록에는 보이지 않는다", async () => {
+      as(fx.userB);
+      const r = await call(txList.GET, "GET", "/api/transactions");
+      expect(r.status).toBe(200);
+      expect(r.body.total).toBe(0);
+      expect(r.body.sum).toBe(0);
+      expect(JSON.stringify(r.body)).not.toContain("A전용상점");
+    });
+
+    it("검색·카테고리 필터로도 남의 내역을 찾을 수 없다", async () => {
+      as(fx.userB);
+      for (const qs of [`q=${encodeURIComponent("A전용상점")}`, `categoryId=${fx.catA}`, `from=2000-01-01&to=2100-01-01`]) {
+        const r = await call(txList.GET, "GET", `/api/transactions?${qs}`);
+        expect(r.body.total, qs).toBe(0);
+      }
+    });
+
+    it("다른 사용자는 수정할 수 없다 (404, 데이터 불변)", async () => {
+      as(fx.userB);
+      const r = await call(txOne.PATCH, "PATCH", `/api/transactions/${fx.txA}`, { body: { amount: 1, merchant: "해킹" }, params: { id: fx.txA } });
+      expect(r.status).toBe(404);
+      const row = await prisma.transaction.findUnique({ where: { id: fx.txA } });
+      expect(row).toMatchObject({ amount: 12345, merchant: "A전용상점", userId: fx.userA });
+    });
+
+    it("다른 사용자는 삭제할 수 없다 (404, 데이터 유지)", async () => {
+      as(fx.userB);
+      const r = await call(txOne.DELETE, "DELETE", `/api/transactions/${fx.txA}`, { params: { id: fx.txA } });
+      expect(r.status).toBe(404);
+      expect(await prisma.transaction.count({ where: { id: fx.txA } })).toBe(1);
+    });
+
+    it("존재하지 않는 id 와 남의 id 의 응답이 같아 존재 여부를 알 수 없다", async () => {
+      as(fx.userB);
+      const other = await call(txOne.DELETE, "DELETE", `/api/transactions/${fx.txA}`, { params: { id: fx.txA } });
+      const none = await call(txOne.DELETE, "DELETE", `/api/transactions/nonexistent`, { params: { id: "nonexistent" } });
+      expect(other).toEqual(none);
+    });
+
+    it("요청 본문에 userId·isSample 을 넣어도 무시되고 본인 소유로 저장된다", async () => {
+      as(fx.userB);
+      const r = await call(txList.POST, "POST", "/api/transactions", {
+        body: { date: today, amount: 5000, merchant: "B가 만든 내역", userId: fx.userA, isSample: true, source: "CSV" },
+      });
+      expect(r.status).toBe(201);
+      const row = await prisma.transaction.findUnique({ where: { id: r.body.item.id } });
+      expect(row).toMatchObject({ userId: fx.userB, isSample: false, source: "MANUAL" });
+    });
+
+    it("남의 카테고리를 자기 내역에 연결할 수 없다 (400)", async () => {
+      as(fx.userB);
+      const created = await call(txList.POST, "POST", "/api/transactions", { body: { date: today, amount: 1000, merchant: "내 내역" } });
+      const post = await call(txList.POST, "POST", "/api/transactions", { body: { date: today, amount: 1000, merchant: "x", categoryId: fx.catA } });
+      expect(post.status).toBe(400);
+      const patch = await call(txOne.PATCH, "PATCH", `/api/transactions/${created.body.item.id}`, { body: { categoryId: fx.catA }, params: { id: created.body.item.id } });
+      expect(patch.status).toBe(400);
+      expect((await prisma.transaction.findUnique({ where: { id: created.body.item.id } }))?.categoryId).toBeNull();
+    });
+
+    it("CSV 가져오기: 남의 내역과 중복으로 판단하지 않고, 남의 카테고리에 연결하지 않는다", async () => {
+      as(fx.userB);
+      const r = await call(txImport.POST, "POST", "/api/transactions/import", {
+        body: { rows: [{ date: today, amount: "12345", merchant: "A전용상점", category: A_CAT_NAME }], skipDuplicates: true },
+      });
+      expect(r.status).toBe(200);
+      expect(r.body).toMatchObject({ imported: 1, skipped: 0 });
+      const row = await prisma.transaction.findFirst({ where: { userId: fx.userB, merchant: "A전용상점" } });
+      expect(row).not.toBeNull();
+      expect(row?.categoryId).not.toBe(fx.catA);
+      // 같은 파일을 다시 올리면 B 자신의 내역과는 중복 처리된다
+      const again = await call(txImport.POST, "POST", "/api/transactions/import", {
+        body: { rows: [{ date: today, amount: "12345", merchant: "A전용상점" }], skipDuplicates: true },
+      });
+      expect(again.body).toMatchObject({ imported: 0, skipped: 1 });
+    });
+  });
+
+  // ───────────────────────────── 정기 결제 ─────────────────────────────
+  describe("정기 결제", () => {
+    it("다른 사용자의 목록·집계에 보이지 않는다", async () => {
+      as(fx.userB);
+      const r = await call(subList.GET, "GET", "/api/subscriptions");
+      expect(r.body.items).toEqual([]);
+      expect(r.body.monthlyTotal).toBe(0);
+      expect(r.body.findings).toEqual([]);
+    });
+
+    it("소유자는 조회·수정할 수 있다 (기준선)", async () => {
+      as(fx.userA);
+      const list = await call(subList.GET, "GET", "/api/subscriptions");
+      expect(list.body.items.map((s: { id: string }) => s.id)).toContain(fx.subA);
+      const patch = await call(subOne.PATCH, "PATCH", `/api/subscriptions/${fx.subA}`, { body: { memo: "소유자 수정" }, params: { id: fx.subA } });
+      expect(patch.status).toBe(200);
+    });
+
+    it("다른 사용자는 수정·삭제할 수 없다", async () => {
+      as(fx.userB);
+      const patch = await call(subOne.PATCH, "PATCH", `/api/subscriptions/${fx.subA}`, { body: { amount: 1, isActive: false }, params: { id: fx.subA } });
+      const del = await call(subOne.DELETE, "DELETE", `/api/subscriptions/${fx.subA}`, { params: { id: fx.subA } });
+      expect([patch.status, del.status]).toEqual([404, 404]);
+      expect(await prisma.subscription.findUnique({ where: { id: fx.subA } })).toMatchObject({ amount: 9900, isActive: true, userId: fx.userA });
+    });
+
+    it("남의 카테고리를 연결할 수 없다 (400)", async () => {
+      as(fx.userB);
+      const r = await call(subList.POST, "POST", "/api/subscriptions", { body: { name: "x", amount: 1000, nextBillingDate: today, categoryId: fx.catA } });
+      expect(r.status).toBe(400);
+    });
+  });
+
+  // ───────────────────────────── 구매 분석 ─────────────────────────────
+  describe("구매 분석", () => {
+    it("다른 사용자의 기록 목록에 보이지 않는다", async () => {
+      as(fx.userB);
+      const r = await call(purList.GET, "GET", "/api/purchases");
+      expect(r.body.items).toEqual([]);
+      expect(r.body.wishlistTotal).toBe(0);
+    });
+
+    it("다른 사용자는 상태 변경·삭제할 수 없다", async () => {
+      as(fx.userB);
+      const patch = await call(purOne.PATCH, "PATCH", `/api/purchases/${fx.purA}`, { body: { status: "WISHLIST" }, params: { id: fx.purA } });
+      const del = await call(purOne.DELETE, "DELETE", `/api/purchases/${fx.purA}`, { params: { id: fx.purA } });
+      expect([patch.status, del.status]).toEqual([404, 404]);
+      expect(await prisma.purchaseAnalysis.findUnique({ where: { id: fx.purA } })).toMatchObject({ status: "ANALYZED", userId: fx.userA });
+    });
+
+    it("소유자는 구매 예정 목록에 추가할 수 있고 허용되지 않은 상태 값은 400", async () => {
+      as(fx.userA);
+      const ok = await call(purOne.PATCH, "PATCH", `/api/purchases/${fx.purA}`, { body: { status: "WISHLIST" }, params: { id: fx.purA } });
+      expect(ok.status).toBe(200);
+      const bad = await call(purOne.PATCH, "PATCH", `/api/purchases/${fx.purA}`, { body: { status: "HACKED" }, params: { id: fx.purA } });
+      expect(bad.status).toBe(400);
+    });
+
+    it("분석 결과는 요청자 소유로 저장되며 본문의 userId 는 무시된다", async () => {
+      as(fx.userC);
+      const r = await call(purList.POST, "POST", "/api/purchases", { body: { text: "노트북 80만원 살까 말까", userId: fx.userA } });
+      expect(r.status).toBe(201);
+      expect(await prisma.purchaseAnalysis.findUnique({ where: { id: r.body.item.id } })).toMatchObject({ userId: fx.userC });
+      expect(analyzePurchase).toHaveBeenCalledTimes(1);
+    });
+
+    it("구매 예정 목록 컨텍스트에 다른 사용자의 항목이 들어가지 않는다", async () => {
+      // A 의 구매 예정(WISHLIST) 항목이 B 의 분석 요청 컨텍스트로 새어나가면 안 된다
+      as(fx.userB);
+      const r = await call(purList.POST, "POST", "/api/purchases", { body: { text: "에어팟 29만원 살까 말까" } });
+      expect(r.status).toBe(201);
+      const ctx = vi.mocked(analyzePurchase).mock.calls[0][1];
+      expect(JSON.stringify(ctx.wishlist)).not.toContain("A상품");
+
+      // Claude 에 전달된 소비 요약은 B 자신의 데이터와 정확히 일치해야 한다 (A 의 12,345원이 섞이면 어긋남)
+      const start = new Date(`${month}-01`);
+      const end = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 1));
+      const mine = await prisma.transaction.findMany({ where: { userId: fx.userB, date: { gte: start, lt: end } }, select: { amount: true, merchant: true } });
+      expect(ctx.analysis.summary.total).toBe(mine.reduce((s, t) => s + t.amount, 0));
+      const myMerchants = new Set(mine.map((t) => t.merchant));
+      for (const m of ctx.analysis.topMerchants) expect(myMerchants.has(m.merchant)).toBe(true);
+      expect(ctx.analysis.subscriptions.count).toBe(0); // A 의 구독 1건이 섞이지 않음
+    });
+
+    it("입력 검증: 너무 짧음·너무 김·누락·잘못된 JSON 은 400 이고 Claude 를 호출하지 않는다", async () => {
+      as(fx.userC);
+      const bad = [{ body: { text: "abc" } }, { body: { text: "가".repeat(501) } }, { body: {} }, { rawBody: "{not json" }];
+      for (const b of bad) expect((await call(purList.POST, "POST", "/api/purchases", b)).status).toBe(400);
+      expect(analyzePurchase).not.toHaveBeenCalled();
+    });
+
+    it("연타 제한: 직전 분석 후 10초 이내에는 429 이고 Claude 를 호출하지 않는다", async () => {
+      as(fx.userC);
+      await prisma.purchaseAnalysis.deleteMany({ where: { userId: fx.userC } });
+      const first = await call(purList.POST, "POST", "/api/purchases", { body: { text: "모니터 40만원 살까 말까" } });
+      expect(first.status).toBe(201);
+      const second = await call(purList.POST, "POST", "/api/purchases", { body: { text: "모니터 40만원 살까 말까" } });
+      expect(second.status).toBe(429);
+      expect(analyzePurchase).toHaveBeenCalledTimes(1);
+    });
+
+    it("하루 30회 제한: 29회까지는 허용되고 30회째 이후는 429", async () => {
+      as(fx.userC);
+      await prisma.purchaseAnalysis.deleteMany({ where: { userId: fx.userC } });
+      const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      await prisma.purchaseAnalysis.createMany({
+        data: Array.from({ length: 29 }, (_, i) => ({ userId: fx.userC, input: `이전 ${i}`, itemName: "x", verdict: "보류", result: FAKE_ANALYSIS, model: "t", createdAt: old })),
+      });
+      const allowed = await call(purList.POST, "POST", "/api/purchases", { body: { text: "마지막으로 허용되는 분석" } });
+      expect(allowed.status).toBe(201); // 30번째
+      await prisma.purchaseAnalysis.update({ where: { id: allowed.body.item.id }, data: { createdAt: old } }); // 연타 제한 해제
+      const blocked = await call(purList.POST, "POST", "/api/purchases", { body: { text: "한도를 넘은 분석 요청" } });
+      expect(blocked.status).toBe(429);
+      expect(blocked.body.error).toContain("30");
+      expect(analyzePurchase).toHaveBeenCalledTimes(1);
+    });
+
+    it("하루 한도는 사용자별로 따로 계산된다", async () => {
+      as(fx.userB);
+      await prisma.purchaseAnalysis.deleteMany({ where: { userId: fx.userB } });
+      const r = await call(purList.POST, "POST", "/api/purchases", { body: { text: "한도가 다른 사용자 영향 없음" } });
+      expect(r.status).toBe(201);
+    });
+  });
+
+  // ───────────────────────────── 목표·카테고리·대시보드·AI 이력 ─────────────────────────────
+  describe("목표 / 카테고리 / 대시보드 / AI 이력", () => {
+    it("목표: 다른 사용자가 같은 달 목표를 설정·삭제해도 A 의 목표는 그대로", async () => {
+      as(fx.userB);
+      expect((await call(goals.GET, "GET", "/api/goals")).body.goals).toEqual([]);
+      const put = await call(goals.PUT, "PUT", "/api/goals", { body: { month, targetAmount: 500_000 } });
+      expect(put.status).toBe(200);
+      expect(await prisma.savingGoal.findUnique({ where: { userId_month: { userId: fx.userA, month } } })).toMatchObject({ targetAmount: 1_000_000 });
+      expect(await prisma.savingGoal.findUnique({ where: { userId_month: { userId: fx.userB, month } } })).toMatchObject({ targetAmount: 500_000 });
+      await call(goals.DELETE, "DELETE", `/api/goals?month=${month}`);
+      expect(await prisma.savingGoal.count({ where: { userId: fx.userA, month } })).toBe(1);
+      expect(await prisma.savingGoal.count({ where: { userId: fx.userB, month } })).toBe(0);
+    });
+
+    it("카테고리: 다른 사용자의 목록에 A 의 카테고리가 없다", async () => {
+      as(fx.userB);
+      const r = await call(cats.GET, "GET", "/api/categories");
+      expect(r.status).toBe(200);
+      expect(r.body.categories.length).toBeGreaterThan(0);
+      expect(JSON.stringify(r.body)).not.toContain(A_CAT_NAME);
+      expect(r.body.categories.map((c: { id: string }) => c.id)).not.toContain(fx.catA);
+    });
+
+    it("대시보드: 다른 사용자의 집계에 A 의 지출·구독이 섞이지 않는다", async () => {
+      as(fx.userA);
+      const a = await call(dash.GET, "GET", `/api/dashboard?month=${month}`);
+      expect(a.status).toBe(200);
+      expect(a.body.summary.total).toBeGreaterThanOrEqual(12345);
+      expect(a.body.subscriptions.count).toBeGreaterThan(0);
+
+      as(fx.userC);
+      await prisma.transaction.deleteMany({ where: { userId: fx.userC } });
+      const c = await call(dash.GET, "GET", `/api/dashboard?month=${month}`);
+      expect(c.body.summary.total).toBe(0);
+      expect(c.body.subscriptions.count).toBe(0);
+      expect(c.body.goal).toBeNull();
+      expect(c.body.ai).toBeNull();
+      expect(JSON.stringify(c.body)).not.toContain(A_CAT_NAME);
+    });
+
+    it("AI 분석 이력은 본인 것만 조회된다", async () => {
+      as(fx.userA);
+      expect((await call(aiReports.GET, "GET", "/api/ai/reports")).body.reports).toHaveLength(1);
+      as(fx.userB);
+      expect((await call(aiReports.GET, "GET", "/api/ai/reports")).body.reports).toEqual([]);
+    });
+  });
+
+  // ───────────────────────────── 샘플 데이터 · 내 정보 · 탈퇴 ─────────────────────────────
+  describe("샘플 데이터 / 내 정보 / 회원 탈퇴", () => {
+    it("다른 사용자가 샘플을 불러오거나 삭제해도 A 의 샘플은 유지된다", async () => {
+      as(fx.userB);
+      const load = await call(sample.POST, "POST", "/api/sample");
+      expect(load.status).toBe(201);
+      expect(await prisma.transaction.count({ where: { id: fx.txSampleA } })).toBe(1);
+      const del = await call(sample.DELETE, "DELETE", "/api/sample");
+      expect(del.body.deleted.transactions).toBeGreaterThan(0);
+      expect(await prisma.transaction.count({ where: { id: fx.txSampleA } })).toBe(1);
+      expect(await prisma.transaction.count({ where: { userId: fx.userB, isSample: true } })).toBe(0);
+    }, 30_000);
+
+    it("내 정보에는 본인 데이터만, 비밀번호 해시는 포함되지 않는다", async () => {
+      as(fx.userA);
+      const r = await call(me.GET, "GET", "/api/me");
+      expect(r.status).toBe(200);
+      expect(r.body.user.email).toBe(`${TAG}-A@saveon.test`);
+      expect(r.body.counts.sampleTransactions).toBe(1);
+      expect(JSON.stringify(r.body)).not.toMatch(/passwordHash|\$2[aby]\$/);
+    });
+
+    it("탈퇴는 본인 데이터만 삭제하고 다른 사용자의 데이터는 건드리지 않는다", async () => {
+      as(fx.userC);
+      const r = await call(me.DELETE, "DELETE", "/api/me");
+      expect(r.status).toBe(200);
+      expect(await prisma.user.count({ where: { id: fx.userC } })).toBe(0);
+      expect(await prisma.purchaseAnalysis.count({ where: { userId: fx.userC } })).toBe(0);
+      // A 의 데이터는 모두 그대로
+      expect(await prisma.user.count({ where: { id: fx.userA } })).toBe(1);
+      expect(await prisma.transaction.count({ where: { userId: fx.userA } })).toBe(2);
+      expect(await prisma.subscription.count({ where: { userId: fx.userA } })).toBe(1);
+      expect(await prisma.purchaseAnalysis.count({ where: { userId: fx.userA } })).toBe(1);
+    });
+
+    it("탈퇴한 사용자의 세션으로는 더 이상 데이터를 만들 수 없다", async () => {
+      as(fx.userC); // 삭제된 계정의 (아직 유효한) 토큰
+      const r = await call(txList.POST, "POST", "/api/transactions", { body: { date: today, amount: 1000, merchant: "유령 계정" } });
+      expect(r.status).toBeGreaterThanOrEqual(400);
+      expect(await prisma.transaction.count({ where: { merchant: "유령 계정" } })).toBe(0);
+    });
+  });
+});
