@@ -16,7 +16,7 @@ const NAV = [
   { href: "/transactions", label: "소비 내역", short: "내역", icon: ReceiptText },
   { href: "/subscriptions", label: "정기 결제", short: "정기결제", icon: Repeat },
   { href: "/insights", label: "AI 분석", short: "AI", icon: Sparkles },
-  { href: "/purchases", label: "구매 분석", short: "구매", icon: ShoppingBag },
+  { href: "/purchases", label: "구매 상담", short: "구매", icon: ShoppingBag },
   { href: "/goals", label: "목표·리포트", short: "목표", icon: Target },
   { href: "/settings", label: "설정", short: "설정", icon: Settings },
 ];

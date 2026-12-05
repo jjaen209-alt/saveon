@@ -17,10 +17,14 @@
     "db:studio": "prisma studio",
     "test": "vitest run",
     "check": "node scripts/check.mjs",
+    "graph": "tsx --conditions=react-server scripts/print-graph.mts",
     "test:e2e": "playwright test"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.17.0",
+    "@langchain/anthropic": "^1.6.7",
+    "@langchain/core": "^1.5.2",
+    "@langchain/langgraph": "^1.7.7",
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
     "bcryptjs": "^3.0.3",

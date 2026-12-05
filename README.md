@@ -10,12 +10,13 @@ AI(Claude)가 소비 내역과 정기 결제를 분석해 불필요한 지출을
 - **소비 내역**: 등록·수정·삭제, 날짜/카테고리/구분/검색 필터, CSV 업로드(컬럼 자동 매핑, UTF-8/EUC-KR, 자동 분류, 중복 건너뛰기)
 - **정기 결제**: 구독·고정비 등록, 다음 결제일 자동 갱신, 결제일이 지나면 소비 내역에 자동 기록, 중복 구독·같은 분야 동시 구독·장기 미사용 탐지
 - **AI 분석**: Claude(`claude-sonnet-5-5`)가 월간 집계를 분석해 패턴, 과다 지출, 해지 추천, 실천 절약법을 제안(구조화 JSON 출력)
+- **구매 상담 챗봇**: 사고 싶은 물건을 대화로 말하면 LangGraph 챗봇이 정보가 부족할 때 되묻고, 소비 데이터를 조회해 구매 타당성을 분석·저장하며, 분석 후 질문에도 답합니다. 구매 예정 목록 관리 포함 ([LangChain·LangGraph 학습 가이드](docs/langchain-langgraph-guide.md))
 - **목표·리포트**: 월 예산 목표, 달성률, 월말 예상, 카테고리 전월 비교, 월별 달성 기록
 - **샘플 데이터**: `isSample=true`로 저장해 실제 데이터와 구분, 화면에 '샘플' 표시, 한 번에 삭제
 
 ## 기술 스택
 
-Next.js 16 (App Router) · TypeScript · Tailwind CSS 4 · Recharts · Prisma 7 + PostgreSQL · Auth.js v5 (이메일/비밀번호) · Zod · Anthropic SDK
+Next.js 16 (App Router) · TypeScript · Tailwind CSS 4 · Recharts · Prisma 7 + PostgreSQL · Auth.js v5 (이메일/비밀번호) · Zod · Anthropic SDK · LangChain · LangGraph
 
 ## 로컬 실행
 
@@ -71,6 +72,7 @@ npm run db:seed
 | `npm run db:migrate` | 마이그레이션 생성·적용 (개발) |
 | `npm run db:deploy` | 마이그레이션 적용 (운영) |
 | `npm run db:studio` | DB 브라우저 |
+| `npm run graph` | 챗봇 LangGraph 구조를 Mermaid 다이어그램으로 출력 |
 
 ## 테스트
 
@@ -80,6 +82,7 @@ npm test        # 테스트만 실행
 ```
 
 - `tests/unit/` — 날짜·구독 탐지·CSV·집계·검증·구매 분석·오류 처리 단위 테스트 (DB 불필요)
+- `tests/unit/chat-graph.test.ts` — 챗봇 그래프의 분기·재시도 루프를 **가짜 LLM** 으로 검증 (API 비용 없음)
 - `tests/integration/authorization.test.ts` — **권한 검사**. 실제 라우트 핸들러와 로컬 DB로 "사용자 B가 사용자 A의 데이터를 읽거나 수정·삭제할 수 없는지", 미인증 요청이 모두 401인지, 구매 분석의 연타·일일 한도가 지켜지는지 확인합니다. Claude 호출은 모의(mock) 처리하므로 API 비용이 들지 않습니다.
   - **안전장치**: `DATABASE_URL`이 `localhost`가 아니면(운영·Neon DB 등) 이 테스트를 자동으로 건너뜁니다. DB가 없거나 마이그레이션이 적용되지 않은 경우에도 건너뜁니다.
   - 테스트가 만든 사용자(`authz-test-*`)는 종료 시 삭제됩니다.

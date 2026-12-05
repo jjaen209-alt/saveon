@@ -46,6 +46,8 @@ model User {
   goals         SavingGoal[]
   reports       AiReport[]
   purchases     PurchaseAnalysis[]
+  chatThreads   ChatThread[]
+  chatMessages  ChatMessage[]
 }
 
 model Category {
@@ -159,6 +161,44 @@ model PurchaseAnalysis {
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  chatMessages ChatMessage[]
+
   @@index([userId, createdAt])
   @@index([userId, status])
+}
+
+enum ChatRole {
+  USER
+  ASSISTANT
+}
+
+// 구매 상담 챗봇 대화방
+model ChatThread {
+  id        String   @id @default(cuid())
+  userId    String
+  title     String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user     User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages ChatMessage[]
+
+  @@index([userId, updatedAt])
+}
+
+model ChatMessage {
+  id         String   @id @default(cuid())
+  threadId   String
+  userId     String
+  role       ChatRole
+  content    String
+  purchaseId String? // 이 답변과 함께 저장된 구매 타당성 분석(카드)
+  createdAt  DateTime @default(now())
+
+  thread   ChatThread        @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  user     User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  purchase PurchaseAnalysis? @relation(fields: [purchaseId], references: [id], onDelete: SetNull)
+
+  @@index([threadId, createdAt])
+  @@index([userId, createdAt])
 }
