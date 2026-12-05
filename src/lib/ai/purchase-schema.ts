@@ -34,3 +34,20 @@ export const purchaseAnalysisSchema = z.object({
 export type PurchaseAnalysisResult = z.infer<typeof purchaseAnalysisSchema>;
 
 export const MAX_PURCHASE_INPUT = 500;
+
+/**
+ * 입력 문장에서 가격(원)을 직접 추출. "29만원", "15만 원", "1,200,000원", "5천원", "1.5만원" 등.
+ * 월급·가격 등 금액 표기가 둘 이상이면 어느 것이 상품 가격인지 알 수 없으므로 null.
+ */
+export function extractKrwPrice(text: string): number | null {
+  const re = /(\d+(?:[.,]\d+)*)\s*(억|만\s*원?|천\s*원?|원)/g;
+  const found: number[] = [];
+  for (const m of text.matchAll(re)) {
+    const n = Number(m[1].replace(/,/g, ""));
+    if (!Number.isFinite(n)) continue;
+    const unit = m[2][0];
+    const mult = unit === "억" ? 100_000_000 : unit === "만" ? 10_000 : unit === "천" ? 1_000 : 1;
+    found.push(Math.round(n * mult));
+  }
+  return found.length === 1 && found[0] > 0 ? found[0] : null;
+}

@@ -7,7 +7,7 @@ import { currentMonthKey } from "@/lib/dates";
 import { buildMonthAnalysis } from "@/lib/server/data";
 import { AI_MODEL } from "@/lib/ai/claude";
 import { analyzePurchase } from "@/lib/ai/purchase";
-import { MAX_PURCHASE_INPUT, purchaseAnalysisSchema } from "@/lib/ai/purchase-schema";
+import { MAX_PURCHASE_INPUT, extractKrwPrice, purchaseAnalysisSchema } from "@/lib/ai/purchase-schema";
 import { serializePurchase } from "@/lib/server/serialize";
 
 export const maxDuration = 120;
@@ -70,7 +70,9 @@ export const POST = handle(async (req: Request) => {
   const raw = await analyzePurchase(text, { analysis, wishlist });
   // Claude 응답을 서버에서 한 번 더 스키마 검증 (구조화 출력 + Zod)
   const result = purchaseAnalysisSchema.parse(raw);
-  const price = result.price !== null && Number.isFinite(result.price) && result.price > 0 && result.price < 2_000_000_000 ? Math.round(result.price) : null;
+  const aiPrice = result.price !== null && Number.isFinite(result.price) && result.price > 0 && result.price < 2_000_000_000 ? Math.round(result.price) : null;
+  // AI 가 가격을 놓친 경우 입력 문장에서 직접 추출
+  const price = aiPrice ?? extractKrwPrice(text);
 
   const saved = await prisma.purchaseAnalysis.create({
     data: {
