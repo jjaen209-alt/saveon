@@ -2,6 +2,10 @@
 
 > 당신의 소비를 똑똑하게.
 
+![Saveon 대시보드](docs/images/03-dashboard.png)
+
+**운영 사이트: <https://saveon-omega.vercel.app>** · 📚 [문서 모음](docs/README.md) — [앱 가이드(스크린샷)](docs/app-guide.md) · [구조 문서](docs/architecture.md) · [LangChain·LangGraph 학습 가이드](docs/langchain-langgraph-guide.md)
+
 AI(Claude)가 소비 내역과 정기 결제를 분석해 불필요한 지출을 찾고 절약 방법을 추천하는 개인 금융 관리 웹 서비스입니다.
 
 ## 주요 기능
