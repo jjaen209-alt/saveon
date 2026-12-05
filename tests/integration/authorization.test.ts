@@ -22,8 +22,8 @@ vi.mock("@/lib/auth", async () => {
 });
 
 // Claude 호출은 모의 (비용·외부 의존 제거). 실제 LangGraph·DB 는 그대로 쓰고 LLM 만 가짜로 바꾼다.
-const fakeLlm = vi.hoisted(() => ({ classify: vi.fn(), analyze: vi.fn(), followup: vi.fn() }));
-vi.mock("@/lib/ai/chat/llm", () => ({ createPurchaseLLM: () => fakeLlm }));
+const fakeLlm = vi.hoisted(() => ({ classify: vi.fn(), analyze: vi.fn(), followup: vi.fn(), answer: vi.fn() }));
+vi.mock("@/lib/ai/chat/llm", () => ({ createChatLLM: () => fakeLlm }));
 vi.mock("@/lib/ai/claude", () => ({ AI_MODEL: "test-model", analyzeSpending: vi.fn(), toAiApiError: (e: unknown) => e }));
 
 import bcrypt from "bcryptjs";
@@ -138,11 +138,12 @@ describe.skipIf(!dbCheck.ok)("권한 검사: 사용자 간 데이터 격리", ()
     as(null);
     fakeLlm.classify.mockReset().mockResolvedValue({
       intent: "new_purchase",
-      slots: { itemName: "노트북", price: 800000, priceUnknown: false, reason: null, ownedItems: null, monthlyIncome: null },
+      slots: { itemName: "노트북", price: 800000, priceUnknown: false, reason: null, ownedItems: null, monthlyIncome: null, assets: null },
       question: null,
     });
     fakeLlm.analyze.mockReset().mockResolvedValue(FAKE_ANALYSIS);
     fakeLlm.followup.mockReset().mockResolvedValue("후속 답변");
+    fakeLlm.answer.mockReset().mockResolvedValue("소비 상담 답변");
   });
 
   // ───────────────────────────── 미인증 ─────────────────────────────
@@ -418,6 +419,37 @@ describe.skipIf(!dbCheck.ok)("권한 검사: 사용자 간 데이터 격리", ()
       const mine = await prisma.transaction.findMany({ where: { userId: fx.userB, date: { gte: start, lt: end } }, select: { amount: true } });
       expect(context.analysis.summary.total).toBe(mine.reduce((s, t) => s + t.amount, 0));
       expect(context.analysis.subscriptions.count).toBe(0);
+    });
+
+    it("소비·자산 상담: AI 에 전달되는 소비 요약과 지표에 다른 사용자의 데이터가 섞이지 않는다", async () => {
+      as(fx.userB);
+      await reset(fx.userB);
+      fakeLlm.classify.mockResolvedValue({
+        intent: "spending",
+        slots: { itemName: null, price: null, priceUnknown: false, reason: null, ownedItems: null, monthlyIncome: 3_000_000, assets: 20_000_000 },
+        question: null,
+      });
+      const purchasesBefore = await prisma.purchaseAnalysis.count({ where: { userId: fx.userB } });
+      const r = await post({ text: "월급 300만원 자산 2천만원인데 내 소비 어때?" });
+      expect(r.status).toBe(201);
+      expect(r.body.trace).toEqual(["classify", "load_context", "compute_metrics", "answer"]);
+      expect(fakeLlm.analyze).not.toHaveBeenCalled();
+
+      const { context, metrics, messages } = fakeLlm.answer.mock.calls[0][0];
+      expect(messages).toHaveLength(1); // A 의 대화가 섞이지 않음
+      const start = new Date(`${month}-01`);
+      const end = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 1));
+      const mine = await prisma.transaction.findMany({ where: { userId: fx.userB, date: { gte: start, lt: end } }, select: { amount: true } });
+      expect(context.analysis.summary.total).toBe(mine.reduce((s, t) => s + t.amount, 0));
+      expect(context.analysis.subscriptions.count).toBe(0);
+      expect(JSON.stringify(context)).not.toContain("A구독");
+      expect(metrics).toMatchObject({ monthlyIncome: 3_000_000, assets: 20_000_000 });
+
+      // 소비 상담은 구매 분석 기록·카드를 만들지 않고 답변만 저장한다
+      const bot = await prisma.chatMessage.findFirst({ where: { threadId: r.body.threadId, role: "ASSISTANT" } });
+      expect(bot?.content).toBe("소비 상담 답변");
+      expect(bot?.purchaseId).toBeNull();
+      expect(await prisma.purchaseAnalysis.count({ where: { userId: fx.userB } })).toBe(purchasesBefore);
     });
 
     it("후속 질문에는 같은 대화방의 직전 분석만 사용된다", async () => {

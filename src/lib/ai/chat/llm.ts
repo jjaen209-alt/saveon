@@ -1,6 +1,6 @@
 import "server-only";
 /**
- * 구매 상담 챗봇 - LLM 호출부 (LangChain)
+ * 소비 상담 챗봇 - LLM 호출부 (LangChain)
  *
  * ┌─ 이 파일에서 배우는 LangChain 개념 ───────────────────────────────────────────────┐
  * │ ChatAnthropic        Claude 를 LangChain 의 '채팅 모델' 인터페이스로 감싼 것              │
@@ -21,7 +21,8 @@ import { ApiError } from "@/lib/api";
 import { AI_MODEL } from "@/lib/ai/claude";
 import { purchaseAnalysisSchema, type PurchaseAnalysisResult } from "@/lib/ai/purchase-schema";
 import { PURCHASE_SYSTEM_PROMPT, buildPurchaseContext } from "@/lib/ai/purchase";
-import { classifySchema, OutputValidationError, type AnalyzeInput, type ClassifyResult, type PurchaseLLM } from "@/lib/ai/chat/types";
+import { FINANCE_SYSTEM_PROMPT, buildFinanceContext } from "@/lib/ai/finance";
+import { classifySchema, OutputValidationError, type AnalyzeInput, type AnswerInput, type ClassifyResult, type ChatLLM } from "@/lib/ai/chat/types";
 
 type Effort = "low" | "medium" | "high";
 
@@ -72,18 +73,20 @@ async function invokeJson<S extends z.ZodType>(
   return parsed.data;
 }
 
-const CLASSIFY_SYSTEM = `당신은 Saveon 구매 상담 챗봇의 '이해 단계'입니다. 대화 전체를 읽고 사용자의 마지막 메시지를 분류하고, 대화에서 구매 정보를 뽑아 JSON 으로만 답합니다.
+const CLASSIFY_SYSTEM = `당신은 Saveon 소비 상담 챗봇의 '이해 단계'입니다. 대화 전체를 읽고 사용자의 마지막 메시지를 분류하고, 대화에서 정보를 뽑아 JSON 으로만 답합니다.
 
 intent 기준:
-- new_purchase: 사고 싶은 물건을 새로 묻거나, 앞선 구매 문의의 조건(가격·상품·이유)을 바꾸거나 보충하는 말 ("그럼 20만원이면?", "가격은 12만원이야" 포함)
-- followup: 방금 받은 분석 결과를 설명해 달라거나 더 물어보는 말 ("왜 보류야?", "대안은 뭐야?")
-- offtopic: 구매 상담과 무관한 말 (인사만 하는 경우도 포함하되, 인사와 구매 문의가 함께 있으면 new_purchase)
+- new_purchase: 특정 물건·서비스(생활용품, 전자기기, 옷 등)를 살지 말지 묻거나, 앞선 구매 문의의 조건(가격·상품·이유)을 바꾸거나 보충하는 말 ("그럼 20만원이면?", "가격은 12만원이야" 포함)
+- spending: 사용자의 소비·지출·예산·구독·절약·저축에 대한 일반 상담, 월급이나 자산과 소비를 비교하는 질문 ("이번 달 얼마 썼어?", "지난달이랑 비교해줘", "구독 뭐 줄일까?", "월급 대비 지출 괜찮아?", "자산 3천만원인데 월 지출 기준으로 몇 달 버텨?"). 월급·자산 같은 정보를 알려주는 말도 소비 상담 대화 중이면 spending. 주식·코인·펀드·대출 등 투자나 금융상품에 대한 질문도 new_purchase 가 아니라 spending 입니다(답변 단계에서 투자 조언은 하지 않고 소비 관점만 안내합니다)
+- followup: 방금 보여준 구매 분석 카드(<last_analysis>)를 설명해 달라거나 더 묻는 말 ("왜 보류야?", "대안은 뭐야?"). 소비 현황에 대한 질문은 followup 이 아니라 spending
+- offtopic: 소비·재무 상담과 무관한 말 (인사만 하는 경우 포함. 인사와 상담 질문이 함께 있으면 그 질문의 intent)
 
 slots 규칙:
-- 대화 전체에서 가장 최근에 확정된 값을 채웁니다. 이전 턴에서 말한 상품명·가격·보유 제품도 유지하세요.
-- 가격은 원 단위 정수입니다(29만원=290000, 15만 원=150000, 5천원=5000). 월급과 상품 가격을 혼동하지 마세요.
-- 상품명이나 가격을 모르면 null 입니다. 지어내지 마세요.
-- question: 상품명 또는 가격이 비어 있을 때만, 사용자에게 물을 짧은 한 문장을 쓰세요(한 번에 한 가지, 친근한 존댓말).`;
+- 대화 전체에서 가장 최근에 확정된 값을 채웁니다. 이전 턴에서 말한 값도 유지하세요.
+- 금액은 원 단위 정수입니다(29만원=290000, 3천만원=30000000). 월급·자산·상품 가격을 서로 혼동하지 마세요.
+- assets 는 사용자가 말한 보유 자산을 모두 더한 합계입니다(예금 500만원+주식 300만원=8000000). 대출·빚은 포함하지 않습니다. 말하지 않았으면 null 입니다.
+- 상품명이나 가격을 모르면 null 입니다. 지어내지 마세요. (intent 가 spending 이면 비어 있어도 됩니다)
+- question: intent 가 new_purchase 이고 상품명 또는 가격이 비었을 때만, 사용자에게 물을 짧은 한 문장을 쓰세요(한 번에 한 가지, 친근한 존댓말). 그 외에는 null.`;
 
 const FOLLOWUP_SYSTEM = `당신은 Saveon 구매 상담 챗봇입니다. 사용자가 방금 받은 구매 타당성 분석에 대해 질문했습니다.
 <last_analysis> 안의 분석 결과만 근거로 답하세요. 새로운 사실이나 숫자를 지어내지 마세요.
@@ -103,8 +106,8 @@ function textOf(m: { content: unknown }): string {
   return "";
 }
 
-/** 실제 구현체 — 그래프(graph.ts)는 이 인터페이스(PurchaseLLM)만 알고, 구현은 모른다 */
-export function createPurchaseLLM(): PurchaseLLM {
+/** 실제 구현체 — 그래프(graph.ts)는 이 인터페이스(ChatLLM)만 알고, 구현은 모른다 */
+export function createChatLLM(): ChatLLM {
   return {
     /** [이해] 의도 분류 + 정보(슬롯) 추출 + 되물을 질문까지 한 번의 호출로 */
     async classify({ messages, lastAnalysis }): Promise<ClassifyResult> {
@@ -137,6 +140,31 @@ export function createPurchaseLLM(): PurchaseLLM {
         system: FOLLOWUP_SYSTEM,
         history: messages,
         task: `<last_analysis>\n${briefAnalysis(lastAnalysis)}\n</last_analysis>\n\n위 분석을 근거로 사용자의 마지막 질문에 답해주세요.`,
+      });
+      const text = textOf(res).trim();
+      if (!text) throw new OutputValidationError("빈 답변");
+      return text;
+    },
+
+    /** [소비 상담] 소비 데이터 + 코드로 계산한 지표(metrics)를 근거로 자유 형식 답변 */
+    async answer({ messages, slots, context, metrics }: AnswerInput): Promise<string> {
+      const chain = promptTemplate.pipe(getChatModel({ maxTokens: 1500, effort: "medium" }));
+      const res = await chain.invoke({
+        system: FINANCE_SYSTEM_PROMPT,
+        history: messages,
+        task: `<spending_data>
+${JSON.stringify(buildFinanceContext(context))}
+</spending_data>
+
+<metrics>
+${JSON.stringify(metrics)}
+</metrics>
+
+<slots>
+${JSON.stringify(slots)}
+</slots>
+
+위 대화의 마지막 질문에 답해주세요.`,
       });
       const text = textOf(res).trim();
       if (!text) throw new OutputValidationError("빈 답변");

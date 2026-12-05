@@ -13,7 +13,13 @@ import { cn } from "@/lib/cn";
 type ChatMsg = { id: string; role: "USER" | "ASSISTANT"; content: string; createdAt: string; purchase: Purchase | null };
 type ThreadItem = { id: string; title: string; updatedAt: string };
 
-const EXAMPLES = ["에어팟 프로 2세대 29만원인데 지금 사도 될까?", "15만원짜리 운동화를 사고 싶은데 기존 운동화가 3개 있어.", "월급 300만원인데 80만원짜리 노트북을 구매해도 괜찮을까?"];
+const EXAMPLES = [
+  "이번 달 지난달보다 얼마나 더 썼어?",
+  "구독 중에 줄일 만한 거 알려줘",
+  "월급 300만원인데 내 지출 괜찮은 편이야?",
+  "자산이 2천만원인데 월 지출 기준으로 몇 달 버틸 수 있어?",
+  "에어팟 프로 2세대 29만원인데 지금 사도 될까?",
+];
 
 // 단계 이름 → 사람이 읽는 말 (LangGraph 노드 이름)
 const STEP_LABEL: Record<string, string> = {
@@ -22,6 +28,8 @@ const STEP_LABEL: Record<string, string> = {
   offtopic: "범위 안내",
   followup: "후속 답변",
   load_context: "소비 데이터 조회",
+  compute_metrics: "지표 계산",
+  answer: "답변 생성",
   save: "저장",
   fail: "실패 처리",
 };
@@ -34,7 +42,7 @@ function stepLabel(s: string) {
   return `${base}${n ?? ""}${note ?? ""}`;
 }
 
-export function PurchaseChat({ onChanged }: { onChanged: () => void }) {
+export function ConsultChat({ onChanged }: { onChanged: () => void }) {
   const { me } = useApp();
   const toast = useToast();
   const [threads, setThreads] = useState<ThreadItem[]>([]);
@@ -182,7 +190,7 @@ export function PurchaseChat({ onChanged }: { onChanged: () => void }) {
           ) : (
             <>
               <Bubble role="ASSISTANT">
-                안녕하세요! 구매 상담 챗봇이에요 🛍️ 사고 싶은 물건과 가격, 이유를 편하게 말해 주세요. 가격이나 상품이 빠져 있으면 제가 되물을게요. 이번 달 지출·예산을 함께 보고 지금 사도 괜찮은지 같이 따져볼게요.
+                안녕하세요! 소비 상담 챗봇이에요 💬 이번 달 지출 현황, 지난달과 비교, 구독·절약 방법, 월급이나 자산 대비 소비, 사고 싶은 물건이 괜찮은지까지 편하게 물어보세요. 월급이나 자산을 알려주시면 그에 맞춰 비교해 드려요.
               </Bubble>
               {messages.length === 0 && (
                 <div className="flex flex-wrap gap-2 pl-10">
@@ -249,7 +257,7 @@ export function PurchaseChat({ onChanged }: { onChanged: () => void }) {
               }}
               rows={1}
               maxLength={MAX_PURCHASE_INPUT}
-              placeholder="사고 싶은 물건을 말해 주세요 (Enter 전송, Shift+Enter 줄바꿈)"
+              placeholder="소비에 대해 무엇이든 물어보세요 (Enter 전송, Shift+Enter 줄바꿈)"
               aria-label="메시지 입력"
               disabled={aiOff}
               className="max-h-32 min-h-10 flex-1 resize-none rounded-xl border border-line px-3 py-2 text-sm focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-100 disabled:bg-gray-50"
@@ -259,7 +267,7 @@ export function PurchaseChat({ onChanged }: { onChanged: () => void }) {
             </Button>
           </div>
           <p className="mt-1.5 flex items-center gap-1 text-[11px] text-muted">
-            <ShieldCheck className="size-3" /> 대화 내용과 소비 요약(합계·예산 등)만 AI에 전달됩니다 · {input.length}/{MAX_PURCHASE_INPUT}
+            <ShieldCheck className="size-3" /> 대화 내용과 소비 요약(합계·예산 등)만 AI에 전달됩니다. 자산·월급은 대화로 알려주신 값만 쓰며 저장되지 않아요 · {input.length}/{MAX_PURCHASE_INPUT}
           </p>
         </form>
       </section>

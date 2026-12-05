@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { signOut } from "next-auth/react";
 import { useState, type ReactNode } from "react";
-import { LayoutDashboard, ReceiptText, Repeat, Sparkles, Target, Settings, LogOut, FlaskConical, ShoppingBag } from "lucide-react";
+import { LayoutDashboard, ReceiptText, Repeat, Sparkles, Target, Settings, LogOut, FlaskConical, MessagesSquare } from "lucide-react";
 import { Logo } from "@/components/logo";
 import { AppProvider, useApp } from "@/components/app-context";
 import { Button, ToastProvider, useToast } from "@/components/ui";
@@ -16,7 +16,7 @@ const NAV = [
   { href: "/transactions", label: "소비 내역", short: "내역", icon: ReceiptText },
   { href: "/subscriptions", label: "정기 결제", short: "정기결제", icon: Repeat },
   { href: "/insights", label: "AI 분석", short: "AI", icon: Sparkles },
-  { href: "/purchases", label: "구매 상담", short: "구매", icon: ShoppingBag },
+  { href: "/consult", label: "소비 상담", short: "상담", icon: MessagesSquare },
   { href: "/goals", label: "목표·리포트", short: "목표", icon: Target },
   { href: "/settings", label: "설정", short: "설정", icon: Settings },
 ];

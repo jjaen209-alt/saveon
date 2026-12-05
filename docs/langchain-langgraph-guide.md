@@ -1,6 +1,6 @@
-# LangChain · LangGraph 학습 가이드 — 구매 상담 챗봇 따라 읽기
+# LangChain · LangGraph 학습 가이드 — 소비 상담 챗봇 따라 읽기
 
-Saveon 의 **구매 상담 챗봇**은 LangChain 과 LangGraph 로 만들었습니다. 이 문서는 "코드의 어느 부분이 어떤 개념인지"를 짚어서, 코드를 읽으며 배울 수 있게 정리한 안내서입니다.
+Saveon 의 **소비 상담 챗봇**(`/consult`)은 LangChain 과 LangGraph 로 만들었습니다. 지출 현황·지난달 비교·구독 정리·월급/자산 대비 소비 같은 **일반 소비 상담**과, 사고 싶은 물건이 괜찮은지 따지는 **구매 타당성 분석**을 한 챗봇이 함께 합니다. 이 문서는 "코드의 어느 부분이 어떤 개념인지"를 짚어서, 코드를 읽으며 배울 수 있게 정리한 안내서입니다.
 
 > 먼저 `npm run graph` 로 그래프 구조도를 출력해 보고, 아래 순서대로 파일을 열어 보세요.
 
@@ -18,6 +18,8 @@ graph TD;
 	offtopic(offtopic)
 	followup(followup)
 	load_context(load_context)
+	compute_metrics(compute_metrics)
+	answer(answer)
 	analyze(analyze)
 	save(save)
 	fail(fail)
@@ -27,31 +29,45 @@ graph TD;
 	classify -.-> followup;
 	classify -.-> ask;
 	classify -.-> load_context;
-	load_context --> analyze;
+	load_context -.-> compute_metrics;
+	load_context -.-> analyze;
+	compute_metrics --> answer;
 	analyze -.-> save;
 	analyze -.-> fail;
 	analyze -.-> analyze;
 	ask --> __end__;
 	offtopic --> __end__;
 	followup --> __end__;
+	answer --> __end__;
 	save --> __end__;
 	fail --> __end__;
 ```
 
 (실선 `-->` 은 무조건 이동, 점선 `-.->` 은 조건에 따라 이동)
 
+`classify` 가 마지막 말을 네 가지 의도 중 하나로 분류하고, 그에 따라 길이 갈립니다.
+
+| 의도 | 예시 | 지나가는 길 |
+| --- | --- | --- |
+| `spending` (소비·자산 상담) | "이번 달 지난달보다 얼마나 더 썼어?", "월급 300만원인데 지출 괜찮아?", "자산 2천만원이면 몇 달 버텨?" | `load_context → compute_metrics → answer` |
+| `new_purchase` (구매 문의) | "에어팟 29만원 사도 될까?" | 정보가 부족하면 `ask`, 충분하면 `load_context → analyze → save` (분석 카드 생성) |
+| `followup` (분석 카드 질문) | "왜 보류야?" | `followup` |
+| `offtopic` (무관한 말) | "오늘 날씨 어때?" | `offtopic` |
+
 | 노드 | 하는 일 | LLM 호출 |
 | --- | --- | --- |
-| `classify` | 마지막 말의 **의도 분류**(새 구매 문의 / 후속 질문 / 주제 이탈) + 대화에서 **상품명·가격 추출** | 1회 |
-| `ask` | 상품명·가격이 비었으면 **되묻고** 이번 턴 종료 | 0회 (classify 가 만든 질문 사용) |
-| `offtopic` | 구매 상담과 무관하면 안내문으로 종료 | 0회 |
-| `followup` | 직전 분석 결과를 근거로 "왜 보류야?" 같은 질문에 답변 | 1회 |
-| `load_context` | 이번 달 지출·예산·구독·구매 예정 목록 **DB 조회** | 0회 |
+| `classify` | 마지막 말의 **의도 분류** + 대화에서 **상품명·가격·월급·자산 추출** | 1회 |
+| `ask` | 구매 문의인데 상품명·가격이 비었으면 **되묻고** 이번 턴 종료 | 0회 (classify 가 만든 질문 사용) |
+| `offtopic` | 소비 상담과 무관하면 안내문으로 종료 | 0회 |
+| `followup` | 직전 분석 카드를 근거로 "왜 보류야?" 같은 질문에 답변 | 1회 |
+| `load_context` | 이번 달 지출·비교·예산·구독·구매 예정 목록 **DB 조회** | 0회 |
+| `compute_metrics` | 월평균 지출, 소득 대비 지출 비율, **자산으로 버틸 개월 수**를 **코드로 계산** | 0회 |
+| `answer` | 소비 데이터 + 계산된 지표를 근거로 **소비 상담 답변** 생성 | 1회 |
 | `analyze` | 구조화된 **구매 타당성 분석** 생성. 형식이 틀리면 **재시도(루프)** | 1회 (실패 시 최대 2회) |
 | `save` | 분석을 DB 에 저장하고 답변 문장 생성 | 0회 |
 | `fail` | 재시도 끝에도 실패하면 사과하고 종료 | 0회 |
 
-턴마다 LLM 호출 횟수: 되묻기 1회 · 주제 이탈 1회 · 분석 2회 · 후속 질문 2회. **LLM 이 필요 없는 노드는 LLM 을 부르지 않게** 만들어 비용과 응답 시간을 줄였습니다.
+턴마다 LLM 호출 횟수: 되묻기 1회 · 주제 이탈 1회 · 소비 상담 2회 · 구매 분석 2회 · 분석 카드 후속 질문 2회. **LLM 이 필요 없는 노드는 LLM 을 부르지 않게** 만들어 비용과 응답 시간을 줄였습니다.
 
 ---
 
@@ -59,12 +75,13 @@ graph TD;
 
 | 순서 | 파일 | 무엇이 들어 있나 |
 | --- | --- | --- |
-| 1 | `src/lib/ai/chat/types.ts` | Zod 스키마(LLM 이 내야 할 JSON 모양), `PurchaseLLM` 인터페이스 |
+| 1 | `src/lib/ai/chat/types.ts` | Zod 스키마(LLM 이 내야 할 JSON 모양), `ChatLLM` 인터페이스 |
+| 1' | `src/lib/ai/finance.ts` | 소비 상담 프롬프트, 소비 데이터 요약, **지표 계산(`computeMetrics`)** |
 | 2 | `src/lib/ai/chat/llm.ts` | **LangChain**: 모델·프롬프트·파서를 이어 붙인 체인 |
 | 3 | `src/lib/ai/chat/graph.ts` | **LangGraph**: 상태·노드·엣지·분기·루프 |
 | 4 | `src/lib/ai/chat/run.ts` | 한 턴 실행: DB 에서 대화 읽기 → 그래프 실행 → 저장 |
 | 5 | `src/app/api/chat/*` | HTTP API (권한·한도 검사) |
-| 6 | `src/components/purchase-chat.tsx` | 채팅 화면 |
+| 6 | `src/components/consult-chat.tsx`, `src/app/(app)/consult/page.tsx` | 채팅 화면 |
 | 7 | `tests/unit/chat-graph.test.ts` | **가짜 LLM 으로 그래프 흐름만 검증** — 고쳐 보며 실험할 때의 안전망 |
 
 ---
@@ -122,9 +139,23 @@ export function routeAfterAnalyze(state) {
 분기 함수는 상태만 보고 노드 이름을 돌려줍니다. DB 도 LLM 도 쓰지 않아서 테스트하기 쉽습니다.
 
 ### 의존성 주입 (테스트하기 좋은 구조)
-`buildPurchaseGraph(deps)` 는 LLM·DB 를 `deps` 로 **받습니다**. 실제 앱은 진짜 Claude 와 DB 를 넣고, 테스트는 가짜를 넣습니다 → **API 비용 없이** 분기와 루프가 맞게 도는지 검증됩니다.
+`buildChatGraph(deps)` 는 LLM·DB 를 `deps` 로 **받습니다**. 실제 앱은 진짜 Claude 와 DB 를 넣고, 테스트는 가짜를 넣습니다 → **API 비용 없이** 분기와 루프가 맞게 도는지 검증됩니다.
 
 ---
+
+### 코드가 계산하고, LLM 은 설명한다 (`compute_metrics` 노드)
+"자산 2천만원이면 몇 달 버텨?" 같은 질문의 핵심은 **숫자 계산**입니다. LLM 은 암산을 틀릴 수 있어서, 이 앱은 계산을 LLM 에게 맡기지 않습니다.
+
+```ts
+// finance.ts — 순수 함수라서 테스트가 쉽다
+computeMetrics(월간 분석, { monthlyIncome: 3_000_000, assets: 20_000_000 })
+// → { averageMonthlySpending: 1_250_000, assetsCoverMonths: 16, spendingToIncomePercent: 33.3, ... }
+```
+- `compute_metrics` 노드가 계산 → 결과를 상태(`metrics`)에 저장 → `answer` 노드가 프롬프트의 `<metrics>` 로 받아 **그대로 인용**합니다.
+- 계산에 필요한 정보(월급·자산)가 없으면 값이 `null` 이고, 프롬프트가 "null 이면 사용자에게 물어보라"고 지시합니다.
+- 월평균에서 **진행 중인 달은 제외**합니다(5일만 지난 달을 한 달로 치면 평균이 왜곡되므로).
+- 자산은 **대화로 알려 준 값만** 씁니다. 이 앱에는 자산 정보를 저장하지 않습니다.
+- 투자 조언(주식·코인 추천 등)은 하지 않습니다. 그런 질문도 `spending` 으로 분류해, 답변 단계가 "투자 조언은 드릴 수 없고, 소비 관점에서만 안내한다"로 답합니다.
 
 ## 5. 한 턴이 처리되는 과정 (실제 예시)
 
@@ -156,6 +187,14 @@ trace : classify → followup
 trace : classify → offtopic    (LLM 은 classify 1번만)
 ```
 
+**⑤ 소비·자산 상담** — 상품명이나 가격이 없어도 되묻지 않습니다
+```
+사용자: 월급 300만원이고 자산은 예금 2천만원이야. 내 소비 괜찮은 편이야?
+trace : classify → load_context → compute_metrics → answer
+챗봇  : 네, 전반적으로 괜찮은 편이에요. 월급 대비 월말 예상 지출은 42.5%, 예금 2천만원은 생활비 약 11.8개월치예요 ...
+```
+- 이어서 "그럼 자산으로 몇 달 버틸 수 있어?" 라고 물으면, 앞서 말한 월급·자산을 대화 기록에서 다시 읽어 갑니다(슬롯은 매 턴 대화 전체에서 추출).
+
 ---
 
 ## 6. 직접 해보기 (실험 과제)
@@ -167,7 +206,9 @@ trace : classify → offtopic    (LLM 은 classify 1번만)
 3. **새 노드 추가: "예산 경고"** — 분석 결과의 예산 부담이 "부담 큼"이면 `save` 뒤에 경고 문장을 덧붙이는 노드를 추가하고, 조건부 엣지로 연결해 보기.
 4. **되묻기 정보 늘리기** — "사려는 이유"도 비어 있으면 되묻도록 `missingSlots` 를 확장하기. (너무 많이 물으면 불편한지도 생각해 보기)
 5. **프롬프트 실험** — `CLASSIFY_SYSTEM` 의 intent 기준을 바꿔 보고, 어떤 말이 어떻게 분류되는지 확인하기. (실제 호출은 비용이 드니 소량으로)
-6. **더 나아가기** — 가격 시세를 검색하는 도구(Tool) 노드 추가, 스트리밍 응답, LangGraph 체크포인터로 대화 상태 저장(아래 참고).
+6. **지표 추가하기** — `computeMetrics` 에 "저축 목표(예: 1년 1천만원) 달성까지 걸리는 개월 수"를 추가하고 `tests/unit/finance.test.ts` 에 테스트를 먼저 써 보기.
+7. **의도 추가하기** — `INTENTS` 에 새 의도(예: `compare_months`)를 넣고 `routeAfterClassify` 와 새 노드를 연결해 보기. 노드 이름이 상태 항목 이름과 같으면 오류가 난다는 점도 직접 확인해 보세요(실제로 `metrics` → `compute_metrics` 로 바꾼 이유).
+8. **더 나아가기** — 가격 시세를 검색하는 도구(Tool) 노드 추가, 스트리밍 응답, LangGraph 체크포인터로 대화 상태 저장(아래 참고).
 
 ---
 
@@ -179,6 +220,9 @@ trace : classify → offtopic    (LLM 은 classify 1번만)
 | 의도 분류 + 정보 추출 + 되물을 질문을 **한 번의 호출**로 | 호출 수가 줄어 응답이 빠르고 저렴. 단, 한 번에 많은 걸 시키므로 스키마와 프롬프트를 명확히 써야 함 |
 | 분기(`ask` 여부)는 **LLM 이 아니라 코드**가 결정 | "상품명·가격이 비었는가"는 규칙으로 정확히 판단 가능. LLM 이 "충분하다"고 착각해도 코드가 막음 |
 | 답변 문장(`save`)은 **템플릿** | 말투가 일정하고 LLM 호출이 줄어듦. 자세한 내용은 카드가 보여 줌 |
+| 구매 상담 챗봇을 **소비 전반 상담**으로 확장하면서 별도 챗봇이 아니라 **같은 그래프에 경로를 추가** | 대화 기록·슬롯 추출·데이터 조회를 공유하고, 한 대화 안에서 "소비 질문 → 구매 고민"이 자연스럽게 이어지게 하려고 |
+| 자산 대비 비교는 **코드로 계산**(`compute_metrics`) | LLM 암산 오류 방지, 같은 입력이면 항상 같은 결과(테스트 가능) |
+| 자산·월급을 **저장하지 않고 대화로만** 받음 | 민감한 금융 정보를 새로 저장하지 않으려고. 필요하면 나중에 설정 화면에 입력·저장 기능을 추가할 수 있음 |
 | 형식 오류만 재시도, 인증·네트워크 오류는 즉시 중단 | 재시도해도 소용없는 오류로 시간·비용을 쓰지 않으려고 |
 | 연타 3초·하루 60개·대화방 60개 제한 | 공개 사이트에서 API 비용이 폭주하지 않게 |
 

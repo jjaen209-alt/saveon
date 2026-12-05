@@ -15,10 +15,10 @@ import { currentMonthKey } from "@/lib/dates";
 import { buildMonthAnalysis } from "@/lib/server/data";
 import { serializePurchase } from "@/lib/server/serialize";
 import { AI_MODEL, toAiApiError } from "@/lib/ai/claude";
-import { buildPurchaseGraph } from "@/lib/ai/chat/graph";
-import { createPurchaseLLM } from "@/lib/ai/chat/llm";
+import { buildChatGraph } from "@/lib/ai/chat/graph";
+import { createChatLLM } from "@/lib/ai/chat/llm";
 import type { PurchaseAnalysisResult } from "@/lib/ai/purchase-schema";
-import type { PurchaseLLM } from "@/lib/ai/chat/types";
+import type { ChatLLM } from "@/lib/ai/chat/types";
 
 /** LLM 에 넘기는 최근 대화 길이 (메시지 수) */
 const HISTORY_WINDOW = 14;
@@ -29,7 +29,7 @@ function toLangChainMessages(rows: { role: "USER" | "ASSISTANT"; content: string
   return msgs;
 }
 
-export async function runPurchaseChat(args: { userId: string; threadId?: string | null; text: string; llm?: PurchaseLLM }) {
+export async function runChat(args: { userId: string; threadId?: string | null; text: string; llm?: ChatLLM }) {
   const { userId, text } = args;
 
   // 1) 대화방 확인 (남의 대화방이면 404)
@@ -49,8 +49,8 @@ export async function runPurchaseChat(args: { userId: string; threadId?: string 
   const lastAnalysis = (lastCard?.purchase?.result as PurchaseAnalysisResult | undefined) ?? null;
 
   // 3) 그래프 준비: 바깥세상(DB)과 만나는 부분을 여기서 연결한다
-  const graph = buildPurchaseGraph({
-    llm: args.llm ?? createPurchaseLLM(),
+  const graph = buildChatGraph({
+    llm: args.llm ?? createChatLLM(),
     loadContext: async () => {
       const [analysis, wishlist] = await Promise.all([
         buildMonthAnalysis(userId, currentMonthKey(), "include"),

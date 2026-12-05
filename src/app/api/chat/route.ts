@@ -2,7 +2,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { requireUserId } from "@/lib/auth";
 import { ApiError, handle, json, readJson } from "@/lib/api";
-import { runPurchaseChat } from "@/lib/ai/chat/run";
+import { runChat } from "@/lib/ai/chat/run";
 import { MAX_PURCHASE_INPUT } from "@/lib/ai/purchase-schema";
 
 export const maxDuration = 120;
@@ -35,6 +35,6 @@ export const POST = handle(async (req: Request) => {
     if (count >= THREAD_LIMIT) throw new ApiError(400, "대화가 너무 길어졌어요. 새 대화를 시작해주세요.");
   }
 
-  const result = await runPurchaseChat({ userId, threadId, text });
+  const result = await runChat({ userId, threadId, text });
   return json({ threadId: result.thread.id, title: result.thread.title, messages: result.messages, trace: result.trace }, 201);
 });

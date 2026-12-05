@@ -17,14 +17,14 @@ describe("화면 접근 제어 (authorized)", () => {
     expect(PUBLIC_PATHS).toEqual(["/", "/login", "/signup"]);
   });
 
-  it.each(["/dashboard", "/transactions", "/subscriptions", "/insights", "/purchases", "/goals", "/settings", "/dashboard/anything", "/unknown-page"])(
+  it.each(["/dashboard", "/transactions", "/subscriptions", "/insights", "/consult", "/goals", "/settings", "/dashboard/anything", "/unknown-page"])(
     "로그인하지 않으면 %s 접근 불가",
     (p) => {
       expect(run(p, false)).toBe(false);
     },
   );
 
-  it.each(["/dashboard", "/transactions", "/purchases", "/settings"])("로그인하면 %s 접근 가능", (p) => {
+  it.each(["/dashboard", "/transactions", "/consult", "/settings"])("로그인하면 %s 접근 가능", (p) => {
     expect(run(p, true)).toBe(true);
   });
 

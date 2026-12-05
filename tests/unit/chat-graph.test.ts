@@ -6,11 +6,11 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import { HumanMessage } from "@langchain/core/messages";
-import { MAX_ANALYZE_ATTEMPTS, buildPurchaseGraph, missingSlots, routeAfterAnalyze, routeAfterClassify, type ChatGraphStateType } from "@/lib/ai/chat/graph";
-import { OutputValidationError, type AnalyzeInput, type ClassifyResult, type GraphDeps, type PurchaseLLM, type Slots } from "@/lib/ai/chat/types";
+import { MAX_ANALYZE_ATTEMPTS, buildChatGraph, missingSlots, routeAfterAnalyze, routeAfterClassify, routeAfterContext, type ChatGraphStateType } from "@/lib/ai/chat/graph";
+import { OutputValidationError, type AnalyzeInput, type AnswerInput, type ClassifyResult, type GraphDeps, type ChatLLM, type Slots } from "@/lib/ai/chat/types";
 import type { PurchaseAnalysisResult } from "@/lib/ai/purchase-schema";
 
-const slots = (over: Partial<Slots> = {}): Slots => ({ itemName: null, price: null, priceUnknown: false, reason: null, ownedItems: null, monthlyIncome: null, ...over });
+const slots = (over: Partial<Slots> = {}): Slots => ({ itemName: null, price: null, priceUnknown: false, reason: null, ownedItems: null, monthlyIncome: null, assets: null, ...over });
 
 const ANALYSIS: PurchaseAnalysisResult = {
   itemName: "에어팟 프로 2세대",
@@ -27,21 +27,34 @@ const ANALYSIS: PurchaseAnalysisResult = {
   suggestedWaitDays: 7,
 };
 
+/** 소비 요약 가짜: 완료된 달 2개(10월 100만원, 11월 150만원)와 진행 중인 12월(40만원 / 월말 예상 100만원) */
+const FAKE_MONTH = {
+  isCurrentMonth: true,
+  projectedTotal: 1_000_000,
+  summary: { month: "2026-12", total: 400_000, fixed: 100_000, variable: 300_000, count: 5 },
+  trend: [
+    { month: "2026-10", total: 1_000_000, fixed: 0, variable: 1_000_000, count: 1 },
+    { month: "2026-11", total: 1_500_000, fixed: 0, variable: 1_500_000, count: 1 },
+    { month: "2026-12", total: 400_000, fixed: 100_000, variable: 300_000, count: 5 },
+  ],
+};
+
 function setup(classify: Partial<ClassifyResult> & { slots: Slots }) {
   const llm = {
-    classify: vi.fn(async (_input: Parameters<PurchaseLLM["classify"]>[0]) => ({ intent: "new_purchase", question: null, ...classify }) as ClassifyResult),
+    classify: vi.fn(async (_input: Parameters<ChatLLM["classify"]>[0]) => ({ intent: "new_purchase", question: null, ...classify }) as ClassifyResult),
     analyze: vi.fn(async (_input: AnalyzeInput) => ANALYSIS),
-    followup: vi.fn(async (_input: Parameters<PurchaseLLM["followup"]>[0]) => "후속 답변입니다."),
+    followup: vi.fn(async (_input: Parameters<ChatLLM["followup"]>[0]) => "후속 답변입니다."),
+    answer: vi.fn(async (_input: AnswerInput) => "소비 상담 답변입니다."),
   };
   const deps = {
     llm,
-    loadContext: vi.fn(async () => ({ analysis: {} as never, wishlist: [] })),
+    loadContext: vi.fn(async () => ({ analysis: FAKE_MONTH as never, wishlist: [] })),
     saveAnalysis: vi.fn(async (_input: Parameters<GraphDeps["saveAnalysis"]>[0]) => "purchase-1"),
   } satisfies GraphDeps;
-  return { llm, deps, graph: buildPurchaseGraph(deps) };
+  return { llm, deps, graph: buildChatGraph(deps) };
 }
 
-const run = (graph: ReturnType<typeof buildPurchaseGraph>, text: string, lastAnalysis: PurchaseAnalysisResult | null = null) =>
+const run = (graph: ReturnType<typeof buildChatGraph>, text: string, lastAnalysis: PurchaseAnalysisResult | null = null) =>
   graph.invoke({ messages: [new HumanMessage(text)], lastAnalysis });
 
 describe("정보가 부족하면 되묻는다 (ask)", () => {
@@ -99,12 +112,65 @@ describe("정보가 충분하면 분석하고 저장한다", () => {
   });
 });
 
+describe("소비·자산 상담 경로 (spending)", () => {
+  it("상품명·가격이 없어도 되묻지 않고 load_context → metrics → answer 로 답한다 (분석·저장 없음)", async () => {
+    const { graph, llm, deps } = setup({ intent: "spending", slots: slots() });
+    const out = await run(graph, "이번 달 지난달보다 얼마나 더 썼어?");
+    expect(out.trace).toEqual(["classify", "load_context", "compute_metrics", "answer"]);
+    expect(out.reply).toBe("소비 상담 답변입니다.");
+    expect(llm.answer).toHaveBeenCalledTimes(1);
+    expect(llm.analyze).not.toHaveBeenCalled();
+    expect(deps.saveAnalysis).not.toHaveBeenCalled(); // 구매 분석 카드/기록을 만들지 않는다
+    expect(out.purchaseId).toBeNull();
+  });
+
+  it("월급·자산을 알려주면 코드로 계산한 지표가 답변 노드에 전달된다 (AI 가 암산하지 않음)", async () => {
+    const { graph, llm } = setup({ intent: "spending", slots: slots({ monthlyIncome: 3_000_000, assets: 20_000_000 }) });
+    await run(graph, "월급 300만원, 자산 2천만원이야. 괜찮아?");
+    const { metrics } = llm.answer.mock.calls[0][0];
+    expect(metrics.averageMonthlySpending).toBe(1_250_000); // 완료된 10·11월만 평균 (진행 중인 12월 제외)
+    expect(metrics.assetsCoverMonths).toBe(16); // 2천만원 ÷ 125만원
+    expect(metrics.coverBasis).toBe("월평균 지출");
+    expect(metrics.spendingToIncomePercent).toBe(33.3); // 월말 예상 100만원 ÷ 300만원
+    expect(metrics.estimatedMonthlySavings).toBe(2_000_000);
+  });
+
+  it("월급·자산을 모르면 해당 지표는 null 로 전달된다 (답변 노드가 되묻도록)", async () => {
+    const { graph, llm } = setup({ intent: "spending", slots: slots() });
+    await run(graph, "자산 대비 지출이 어때?");
+    const { metrics } = llm.answer.mock.calls[0][0];
+    expect(metrics.assets).toBeNull();
+    expect(metrics.assetsCoverMonths).toBeNull();
+    expect(metrics.spendingToIncomePercent).toBeNull();
+  });
+
+  it("직전 분석 카드가 있어도 소비 현황 질문은 후속 질문(followup)이 아니라 소비 상담으로 처리한다", async () => {
+    const { graph, llm } = setup({ intent: "spending", slots: slots() });
+    const out = await run(graph, "그럼 이번 달 카페에 얼마 썼어?", ANALYSIS);
+    expect(out.trace).toEqual(["classify", "load_context", "compute_metrics", "answer"]);
+    expect(llm.followup).not.toHaveBeenCalled();
+  });
+
+  it("구매 문의는 기존대로 분석 경로를 탄다 (metrics·answer 를 거치지 않음)", async () => {
+    const { graph, llm } = setup({ slots: slots({ itemName: "에어팟", price: 290000 }) });
+    const out = await run(graph, "에어팟 29만원 사도 돼?");
+    expect(out.trace).toEqual(["classify", "load_context", "analyze#1", "save"]);
+    expect(llm.answer).not.toHaveBeenCalled();
+  });
+
+  it("답변 생성 중 오류는 그대로 던져 대화에 저장되지 않게 한다", async () => {
+    const { graph, llm } = setup({ intent: "spending", slots: slots() });
+    llm.answer.mockRejectedValue(new Error("boom"));
+    await expect(run(graph, "이번 달 얼마 썼어?")).rejects.toThrow("boom");
+  });
+});
+
 describe("주제 이탈 / 후속 질문", () => {
   it("무관한 말은 정해진 안내문으로 끝낸다 (추가 LLM 호출 없음)", async () => {
     const { graph, llm, deps } = setup({ intent: "offtopic", slots: slots() });
     const out = await run(graph, "오늘 날씨 어때?");
     expect(out.trace).toEqual(["classify", "offtopic"]);
-    expect(out.reply).toContain("구매 상담");
+    expect(out.reply).toContain("소비 상담");
     expect(llm.analyze).not.toHaveBeenCalled();
     expect(llm.followup).not.toHaveBeenCalled();
     expect(deps.loadContext).not.toHaveBeenCalled();
@@ -175,6 +241,13 @@ describe("분기 함수 (순수 함수)", () => {
     expect(routeAfterClassify(state({ intent: "new_purchase", slots: slots() }))).toBe("ask");
     expect(routeAfterClassify(state({ intent: "new_purchase", slots: null }))).toBe("ask");
     expect(routeAfterClassify(state({ intent: "new_purchase", slots: slots({ itemName: "a", price: 1 }) }))).toBe("load_context");
+    expect(routeAfterClassify(state({ intent: "spending", slots: slots() }))).toBe("load_context"); // 정보가 비어 있어도 소비 상담은 진행
+    expect(routeAfterClassify(state({ intent: "spending", lastAnalysis: ANALYSIS, slots: slots() }))).toBe("load_context");
+  });
+
+  it("routeAfterContext", () => {
+    expect(routeAfterContext(state({ intent: "spending" }))).toBe("compute_metrics");
+    expect(routeAfterContext(state({ intent: "new_purchase" }))).toBe("analyze");
   });
 
   it("routeAfterAnalyze", () => {
@@ -188,6 +261,6 @@ describe("그래프 구조", () => {
   it("모든 노드가 구조도(Mermaid)에 나타난다", async () => {
     const { graph } = setup({ slots: slots() });
     const mermaid = (await graph.getGraphAsync()).drawMermaid();
-    for (const node of ["classify", "ask", "offtopic", "followup", "load_context", "analyze", "save", "fail"]) expect(mermaid).toContain(node);
+    for (const node of ["classify", "ask", "offtopic", "followup", "load_context", "compute_metrics", "answer", "analyze", "save", "fail"]) expect(mermaid).toContain(node);
   });
 });

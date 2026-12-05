@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ShoppingBag, Trash2, ListChecks } from "lucide-react";
 import { PageHeader } from "@/components/app-shell";
 import { Badge, Card, CardHeader, EmptyState, ErrorState, LoadingBlock, Segmented, useToast } from "@/components/ui";
-import { PurchaseChat } from "@/components/purchase-chat";
+import { ConsultChat } from "@/components/consult-chat";
 import { PurchaseResult, verdictTone } from "@/components/purchase-result";
 import { api, errorMessage } from "@/lib/client/api";
 import type { Purchase } from "@/lib/client/types";
@@ -61,8 +61,8 @@ export default function PurchasesPage() {
   return (
     <>
       <PageHeader
-        title="구매 상담"
-        description="사고 싶은 물건을 챗봇과 이야기하며 구매 타당성을 따져보세요."
+        title="소비 상담"
+        description="지출 현황, 절약, 월급·자산 대비 소비, 구매 고민까지 챗봇과 이야기하며 상담하세요."
         action={
           <Segmented<Tab>
             value={tab}
@@ -80,7 +80,7 @@ export default function PurchasesPage() {
       />
 
       {tab === "chat" ? (
-        <PurchaseChat onChanged={load} />
+        <ConsultChat onChanged={load} />
       ) : (
         <div className="grid gap-4 xl:grid-cols-5">
           <Card className="h-fit xl:col-span-2">
@@ -95,7 +95,7 @@ export default function PurchasesPage() {
             ) : !data ? (
               <LoadingBlock />
             ) : list.length === 0 ? (
-              <EmptyState title={tab === "wishlist" ? "구매 예정 목록이 비어 있어요" : "아직 분석 기록이 없어요"} description={tab === "wishlist" ? "챗봇의 분석 결과에서 '구매 예정에 추가'를 눌러보세요." : "챗봇에게 사고 싶은 물건을 물어보세요."} />
+              <EmptyState title={tab === "wishlist" ? "구매 예정 목록이 비어 있어요" : "아직 분석 기록이 없어요"} description={tab === "wishlist" ? "챗봇의 분석 결과에서 '구매 예정에 추가'를 눌러보세요." : "챗봇에게 사고 싶은 물건이 괜찮은지 물어보세요."} />
             ) : (
               <ul className="divide-y divide-line">
                 {list.map((p) => (

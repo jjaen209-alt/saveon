@@ -1,5 +1,5 @@
 /**
- * 구매 상담 챗봇 - LangGraph 그래프
+ * 소비 상담 챗봇 - LangGraph 그래프
  *
  * ┌─ 이 파일에서 배우는 LangGraph 개념 ───────────────────────────────────────────────┐
  * │ State (Annotation)   그래프 전체가 공유하는 '작업 메모장'. 노드는 여기서 읽고 여기에 씀    │
@@ -10,16 +10,17 @@
  * │ Cycle (루프)         analyze 가 실패하면 다시 analyze 로 돌아가는 재시도                 │
  * └──────────────────────────────────────────────────────────────────────────────────┘
  *
- *                       ┌──── offtopic ─────────────────────────────┐
- *                       │                                           │
- *   START → classify ───┼──── followup ─────────────────────────────┤
- *                       │                                           ├→ END
- *                       ├──── ask (정보 부족: 되묻기) ──────────────┤
- *                       │                                           │
- *                       └─ load_context → analyze ──┬→ save ────────┤
- *                                            ▲      │               │
- *                                            └──────┤ (형식 오류면 재시도, 2번까지)
- *                                                   └→ fail ────────┘
+ *                       ┌──── offtopic ───────────────────────────────┐
+ *                       │                                             │
+ *   START → classify ───┼──── followup (구매 분석 카드에 대한 질문) ───┤
+ *                       │                                             │
+ *                       ├──── ask (구매 정보 부족: 되묻기) ───────────┤
+ *                       │                                             ├→ END
+ *                       └─ load_context ─┬→ analyze ──┬→ save ────────┤   ← 구매 상담
+ *                                        │     ▲      │               │
+ *                                        │     └──────┤ (형식 오류면 재시도)
+ *                                        │            └→ fail ────────┤
+ *                                        └→ compute_metrics → answer ──┘   ← 소비·자산 상담
  *
  * 노드가 바깥세상(LLM·DB)과 만나는 부분은 deps 로 주입한다. 그래서 테스트에서는 가짜 deps 로
  * 'API 비용 없이' 분기·루프가 맞게 동작하는지만 따로 검증할 수 있다.
@@ -28,6 +29,8 @@ import { Annotation, END, START, StateGraph, messagesStateReducer } from "@langc
 import type { BaseMessage } from "@langchain/core/messages";
 import { extractKrwPrice, type PurchaseAnalysisResult } from "@/lib/ai/purchase-schema";
 import type { PurchaseContext } from "@/lib/ai/purchase";
+import type { Metrics } from "@/lib/ai/finance";
+import { computeMetrics } from "@/lib/ai/finance";
 import { OutputValidationError, type GraphDeps, type Intent, type Slots } from "@/lib/ai/chat/types";
 import { won } from "@/lib/format";
 
@@ -48,6 +51,7 @@ export const ChatGraphState = Annotation.Root({
   slots: lastValue<Slots | null>(null),
   question: lastValue<string | null>(null),
   context: lastValue<PurchaseContext | null>(null),
+  metrics: lastValue<Metrics | null>(null), // 코드로 계산한 소비·자산 지표 (소비 상담용)
   attempts: lastValue<number>(0),
   analysis: lastValue<PurchaseAnalysisResult | null>(null),
 
@@ -83,12 +87,12 @@ function defaultQuestion(missing: ("itemName" | "price")[]): string {
 }
 
 const OFFTOPIC_REPLY =
-  "저는 구매 상담을 도와드리는 챗봇이에요 😊 사고 싶은 물건과 가격을 알려주시면 소비 데이터를 바탕으로 지금 사도 괜찮은지 같이 따져볼게요. 예: \"에어팟 프로 29만원인데 사도 될까?\"";
+  "저는 소비 상담을 도와드리는 챗봇이에요 😊 이번 달 지출 현황, 지난달과 비교, 구독·절약 방법, 월급이나 자산 대비 소비, 사고 싶은 물건이 괜찮은지까지 편하게 물어보세요. 예: \"이번 달 지난달보다 얼마나 더 썼어?\" 또는 \"에어팟 프로 29만원 사도 될까?\"";
 
 const FAIL_REPLY = "죄송해요, 분석 결과를 정리하는 데 문제가 생겼어요. 잠시 후 같은 내용을 다시 한 번 말씀해 주시겠어요?";
 
 /** 그래프 만들기. 노드(함수)들을 등록하고, 엣지(연결)와 분기를 정의한 뒤 compile() 한다 */
-export function buildPurchaseGraph(deps: GraphDeps) {
+export function buildChatGraph(deps: GraphDeps) {
   const { llm } = deps;
 
   return (
@@ -120,6 +124,18 @@ export function buildPurchaseGraph(deps: GraphDeps) {
 
       /** [3] 소비 데이터 조회: 이번 달 지출·예산·구독·구매 예정 목록 (LLM 없음, DB 조회) */
       .addNode("load_context", async () => ({ context: await deps.loadContext(), trace: ["load_context"] }))
+
+      /** [3a] compute_metrics — 지표 계산: 월평균 지출, 소득 대비 지출 비율, 자산으로 버틸 개월 수 (LLM 없음 — 계산은 코드가 한다) */
+      .addNode("compute_metrics", async (state) => ({
+        metrics: computeMetrics(state.context!.analysis, { monthlyIncome: state.slots?.monthlyIncome ?? null, assets: state.slots?.assets ?? null }),
+        trace: ["compute_metrics"],
+      }))
+
+      /** [3b] 소비 상담 답변: 소비 데이터 + 계산된 지표를 근거로 자유 형식 답변 (LLM 1회) */
+      .addNode("answer", async (state) => {
+        const reply = await llm.answer({ messages: state.messages, slots: state.slots!, context: state.context!, metrics: state.metrics! });
+        return { reply, trace: ["answer"] };
+      })
 
       /** [4] 분석: 구조화된 구매 타당성 분석 생성. 형식 오류는 던지지 않고 상태에 기록 → 분기에서 재시도 결정 */
       .addNode("analyze", async (state) => {
@@ -155,7 +171,10 @@ export function buildPurchaseGraph(deps: GraphDeps) {
       // ── Conditional Edge: classify 결과(상태)를 보고 갈 곳을 고른다 ──
       .addConditionalEdges("classify", routeAfterClassify, ["offtopic", "followup", "ask", "load_context"])
 
-      .addEdge("load_context", "analyze")
+      // ── Conditional Edge: 소비 상담이면 지표 계산 → 답변, 구매 상담이면 분석으로 ──
+      .addConditionalEdges("load_context", routeAfterContext, ["compute_metrics", "analyze"])
+      .addEdge("compute_metrics", "answer")
+      .addEdge("answer", END)
 
       // ── Cycle: analyze 가 실패하면 자기 자신으로 되돌아가 재시도 ──
       .addConditionalEdges("analyze", routeAfterAnalyze, ["save", "analyze", "fail"])
@@ -172,9 +191,15 @@ export function buildPurchaseGraph(deps: GraphDeps) {
 /** classify 다음에 어디로 갈지 */
 export function routeAfterClassify(state: ChatGraphStateType): "offtopic" | "followup" | "ask" | "load_context" {
   if (state.intent === "offtopic") return "offtopic";
+  if (state.intent === "spending") return "load_context"; // 소비 상담은 상품명·가격이 필요 없음 (모자란 정보는 답변에서 되물음)
   if (state.intent === "followup" && state.lastAnalysis) return "followup"; // 분석 결과가 있을 때만 후속 질문으로 처리
   if (!state.slots || missingSlots(state.slots).length > 0) return "ask";
   return "load_context";
+}
+
+/** 소비 데이터를 불러온 뒤: 소비 상담이면 지표 계산 → 답변, 구매 상담이면 분석 */
+export function routeAfterContext(state: ChatGraphStateType): "compute_metrics" | "analyze" {
+  return state.intent === "spending" ? "compute_metrics" : "analyze";
 }
 
 /** analyze 다음에 어디로 갈지 */
@@ -183,4 +208,4 @@ export function routeAfterAnalyze(state: ChatGraphStateType): "save" | "analyze"
   return state.attempts < MAX_ANALYZE_ATTEMPTS ? "analyze" : "fail";
 }
 
-export type PurchaseGraph = ReturnType<typeof buildPurchaseGraph>;
+export type ChatGraph = ReturnType<typeof buildChatGraph>;
