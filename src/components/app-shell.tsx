@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { signOut } from "next-auth/react";
 import { useState, type ReactNode } from "react";
-import { LayoutDashboard, ReceiptText, Repeat, Sparkles, Target, Settings, LogOut, FlaskConical } from "lucide-react";
+import { LayoutDashboard, ReceiptText, Repeat, Sparkles, Target, Settings, LogOut, FlaskConical, ShoppingBag } from "lucide-react";
 import { Logo } from "@/components/logo";
 import { AppProvider, useApp } from "@/components/app-context";
 import { Button, ToastProvider, useToast } from "@/components/ui";
@@ -16,6 +16,7 @@ const NAV = [
   { href: "/transactions", label: "소비 내역", short: "내역", icon: ReceiptText },
   { href: "/subscriptions", label: "정기 결제", short: "정기결제", icon: Repeat },
   { href: "/insights", label: "AI 분석", short: "AI", icon: Sparkles },
+  { href: "/purchases", label: "구매 분석", short: "구매", icon: ShoppingBag },
   { href: "/goals", label: "목표·리포트", short: "목표", icon: Target },
   { href: "/settings", label: "설정", short: "설정", icon: Settings },
 ];
@@ -87,11 +88,11 @@ function Shell({ children }: { children: ReactNode }) {
       </main>
 
       {/* 모바일 하단 탭 */}
-      <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-6 border-t border-line bg-white pb-[env(safe-area-inset-bottom)] lg:hidden" aria-label="하단 메뉴">
+      <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-7 border-t border-line bg-white pb-[env(safe-area-inset-bottom)] lg:hidden" aria-label="하단 메뉴">
         {NAV.map((n) => {
           const active = pathname.startsWith(n.href);
           return (
-            <Link key={n.href} href={n.href} className={cn("flex flex-col items-center gap-0.5 py-2 text-[11px] font-semibold", active ? "text-brand-600" : "text-gray-400")}>
+            <Link key={n.href} href={n.href} className={cn("flex flex-col items-center gap-0.5 py-2 text-[10px] font-semibold", active ? "text-brand-600" : "text-gray-400")}>
               <n.icon className="size-5" />
               {n.short}
             </Link>

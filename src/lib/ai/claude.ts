@@ -9,7 +9,7 @@ import type { MonthAnalysis } from "@/lib/server/data";
 export const AI_MODEL = process.env.ANTHROPIC_MODEL || "claude-sonnet-5-5";
 
 let client: Anthropic | null = null;
-function getClient() {
+export function getClient() {
   if (!process.env.ANTHROPIC_API_KEY) {
     throw new ApiError(503, "AI 분석이 설정되지 않았습니다. 서버의 ANTHROPIC_API_KEY 환경 변수를 확인해주세요.");
   }
@@ -49,23 +49,28 @@ export async function analyzeSpending(analysis: MonthAnalysis): Promise<AiAnalys
     }
     return response.parsed_output;
   } catch (err) {
-    if (err instanceof ApiError) throw err;
-    if (err instanceof Anthropic.AuthenticationError) {
-      throw new ApiError(503, "AI API 키가 올바르지 않습니다. 관리자에게 문의해주세요.");
-    }
-    if (err instanceof Anthropic.RateLimitError) {
-      throw new ApiError(429, "AI 요청이 많아 잠시 후 다시 시도해주세요.");
-    }
-    if (err instanceof Anthropic.APIConnectionTimeoutError) {
-      throw new ApiError(504, "AI 응답 시간이 초과되었습니다. 다시 시도해주세요.");
-    }
-    if (err instanceof Anthropic.APIConnectionError) {
-      throw new ApiError(503, "AI 서버에 연결할 수 없습니다.");
-    }
-    if (err instanceof Anthropic.APIError) {
-      console.error("[ai] api error", err.status, err.message);
-      throw new ApiError(502, "AI 분석 중 오류가 발생했습니다.");
-    }
-    throw err;
+    throw toAiApiError(err);
   }
+}
+
+/** Anthropic SDK 오류를 사용자에게 보여줄 ApiError 로 변환 */
+export function toAiApiError(err: unknown): unknown {
+  if (err instanceof ApiError) return err;
+  if (err instanceof Anthropic.AuthenticationError) {
+    return new ApiError(503, "AI API 키가 올바르지 않습니다. 관리자에게 문의해주세요.");
+  }
+  if (err instanceof Anthropic.RateLimitError) {
+    return new ApiError(429, "AI 요청이 많아 잠시 후 다시 시도해주세요.");
+  }
+  if (err instanceof Anthropic.APIConnectionTimeoutError) {
+    return new ApiError(504, "AI 응답 시간이 초과되었습니다. 다시 시도해주세요.");
+  }
+  if (err instanceof Anthropic.APIConnectionError) {
+    return new ApiError(503, "AI 서버에 연결할 수 없습니다.");
+  }
+  if (err instanceof Anthropic.APIError) {
+    console.error("[ai] api error", err.status, err.message);
+    return new ApiError(502, "AI 분석 중 오류가 발생했습니다.");
+  }
+  return err;
 }

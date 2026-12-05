@@ -27,6 +27,30 @@ export function serializeTx(t: {
   };
 }
 
+export function serializePurchase(p: {
+  id: string;
+  input: string;
+  itemName: string;
+  price: number | null;
+  verdict: string;
+  result: unknown;
+  model: string;
+  status: string;
+  createdAt: Date;
+}) {
+  return {
+    id: p.id,
+    input: p.input,
+    itemName: p.itemName,
+    price: p.price,
+    verdict: p.verdict,
+    result: p.result as import("@/lib/ai/purchase-schema").PurchaseAnalysisResult,
+    model: p.model,
+    status: p.status as "ANALYZED" | "WISHLIST" | "PURCHASED" | "DROPPED",
+    createdAt: p.createdAt.toISOString(),
+  };
+}
+
 export function serializeSub(s: {
   id: string;
   name: string;

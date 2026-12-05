@@ -45,6 +45,7 @@ model User {
   subscriptions Subscription[]
   goals         SavingGoal[]
   reports       AiReport[]
+  purchases     PurchaseAnalysis[]
 }
 
 model Category {
@@ -133,4 +134,31 @@ model AiReport {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, month, kind])
+}
+
+enum PurchaseStatus {
+  ANALYZED // 분석만 한 상태
+  WISHLIST // 구매 예정 목록
+  PURCHASED // 구매함
+  DROPPED // 구매 안 함
+}
+
+// AI 구매 타당성 분석 기록 (구매 예정 목록 겸용)
+model PurchaseAnalysis {
+  id        String         @id @default(cuid())
+  userId    String
+  input     String // 사용자가 입력한 자연어
+  itemName  String
+  price     Int? // 입력에서 추출한 가격(원)
+  verdict   String // 구매 추천 | 보류 | 구매 비추천
+  result    Json
+  model     String
+  status    PurchaseStatus @default(ANALYZED)
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([userId, status])
 }

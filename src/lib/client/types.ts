@@ -33,4 +33,6 @@ export type Sub = {
   isSample: boolean;
 };
 
+export type Purchase = ReturnType<typeof import("@/lib/server/serialize").serializePurchase>;
+
 export type AiReportItem = { id: string; month: string; result: AiAnalysis; model: string; createdAt: string };
