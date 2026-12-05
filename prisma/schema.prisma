@@ -227,3 +227,10 @@ model Asset {
 
   @@index([userId])
 }
+
+// 호출 제한용 고정 창 카운터 (서버리스 인스턴스 간 공유). key 예: "register:<ip>", "ai-analyze:<userId>"
+model RateLimit {
+  key     String   @id
+  count   Int
+  resetAt DateTime
+}
