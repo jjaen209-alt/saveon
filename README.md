@@ -1,0 +1,80 @@
+# Saveon (세이브온)
+
+> 당신의 소비를 똑똑하게.
+
+AI(Claude)가 소비 내역과 정기 결제를 분석해 불필요한 지출을 찾고 절약 방법을 추천하는 개인 금융 관리 웹 서비스입니다.
+
+## 주요 기능
+
+- **대시보드**: 이번 달 총지출, 전월(같은 기간) 대비, 고정비/변동비, 카테고리 차트, 일별 누적, 6개월 추이, 예상 절약 가능 금액
+- **소비 내역**: 등록·수정·삭제, 날짜/카테고리/구분/검색 필터, CSV 업로드(컬럼 자동 매핑, UTF-8/EUC-KR, 자동 분류, 중복 건너뛰기)
+- **정기 결제**: 구독·고정비 등록, 다음 결제일 자동 갱신, 결제일이 지나면 소비 내역에 자동 기록, 중복 구독·같은 분야 동시 구독·장기 미사용 탐지
+- **AI 분석**: Claude(`claude-sonnet-5-5`)가 월간 집계를 분석해 패턴, 과다 지출, 해지 추천, 실천 절약법을 제안(구조화 JSON 출력)
+- **목표·리포트**: 월 예산 목표, 달성률, 월말 예상, 카테고리 전월 비교, 월별 달성 기록
+- **샘플 데이터**: `isSample=true`로 저장해 실제 데이터와 구분, 화면에 '샘플' 표시, 한 번에 삭제
+
+## 기술 스택
+
+Next.js 16 (App Router) · TypeScript · Tailwind CSS 4 · Recharts · Prisma 7 + PostgreSQL · Auth.js v5 (이메일/비밀번호) · Zod · Anthropic SDK
+
+## 로컬 실행
+
+필요 조건: Node.js 20 이상
+
+```bash
+npm install
+cp .env.example .env          # 값 채우기 (아래 참고)
+npm run db:dev                # 로컬 Postgres 실행 (prisma dev). 출력된 URL을 .env 의 DATABASE_URL 로
+npx prisma migrate dev        # 테이블 생성
+npm run dev                   # http://localhost:3000
+```
+
+> `prisma dev` 기본 URL은 `template1` DB를 가리킵니다. 마이그레이션 충돌을 막으려면 `saveon` 같은 별도 DB를 만들어 사용하세요. Neon 등 외부 Postgres URL을 써도 됩니다.
+
+### 환경 변수 (`.env`)
+
+| 이름 | 설명 |
+| --- | --- |
+| `DATABASE_URL` | Postgres 연결 문자열 |
+| `AUTH_SECRET` | 세션 암호화 키 (`npx auth secret` 또는 32바이트 이상 임의 문자열) |
+| `ANTHROPIC_API_KEY` | Claude API 키. 없으면 AI 분석만 비활성화되고 나머지는 동작 |
+| `ANTHROPIC_MODEL` | 기본값 `claude-sonnet-5-5` |
+
+`.env*` 파일은 git에 올라가지 않습니다(`.env.example` 제외).
+
+## 스크립트
+
+| 명령 | 설명 |
+| --- | --- |
+| `npm run dev` | 개발 서버 |
+| `npm run build` | 프로덕션 빌드 |
+| `npm run typecheck` / `npm run lint` | 타입 검사 / 린트 |
+| `npm run db:migrate` | 마이그레이션 생성·적용 (개발) |
+| `npm run db:deploy` | 마이그레이션 적용 (운영) |
+| `npm run db:studio` | DB 브라우저 |
+
+## 배포 (Vercel + Neon)
+
+1. Neon에서 프로젝트를 만들고 연결 문자열을 복사합니다.
+2. GitHub 저장소에 push합니다.
+3. Vercel에서 저장소를 Import하고 환경 변수 `DATABASE_URL`, `AUTH_SECRET`, `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`을 설정합니다.
+4. Build Command를 `npm run vercel-build`로 지정합니다(마이그레이션 적용 후 빌드).
+
+## 보안
+
+- 모든 API는 로그인한 사용자의 `userId` 조건으로만 조회하며, 다른 사용자의 데이터를 수정·삭제하려 하면 404를 반환합니다.
+- 비밀번호는 bcrypt로 해시하고, 입력값은 Zod로 검증합니다.
+- Claude에는 거래 원본이 아니라 카테고리별 합계 등 집계 정보만 전송합니다.
+- DB 연결 실패는 503, 검증 실패는 400, 기타 오류는 500 응답과 함께 사용자용 메시지를 반환합니다.
+
+## 폴더 구조
+
+```
+prisma/              스키마, 마이그레이션
+src/app/(auth)       로그인·회원가입
+src/app/(app)        대시보드·소비 내역·정기 결제·AI 분석·목표·설정
+src/app/api          백엔드 API
+src/lib              집계(analytics), 구독 탐지(subscriptions), CSV, 검증, AI(ai/)
+src/lib/server       DB 접근 계층
+src/components       UI 컴포넌트, 차트
+```

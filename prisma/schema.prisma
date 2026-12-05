@@ -1,0 +1,136 @@
+// Saveon 데이터 모델
+// 모든 사용자 데이터 테이블은 userId 를 갖고, 서버 코드에서 항상 userId 조건으로 조회합니다.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum ExpenseType {
+  FIXED // 고정비
+  VARIABLE // 변동비
+}
+
+enum TxSource {
+  MANUAL
+  CSV
+  SUBSCRIPTION
+}
+
+enum BillingCycle {
+  WEEKLY
+  MONTHLY
+  YEARLY
+}
+
+enum ReportKind {
+  ANALYSIS
+  MONTHLY_REPORT
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  passwordHash String
+  isDemo       Boolean  @default(false)
+  createdAt    DateTime @default(now())
+
+  categories    Category[]
+  transactions  Transaction[]
+  subscriptions Subscription[]
+  goals         SavingGoal[]
+  reports       AiReport[]
+}
+
+model Category {
+  id        String  @id @default(cuid())
+  userId    String
+  name      String
+  color     String
+  icon      String  @default("tag")
+  isDefault Boolean @default(false)
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions  Transaction[]
+  subscriptions Subscription[]
+
+  @@unique([userId, name])
+}
+
+model Transaction {
+  id             String      @id @default(cuid())
+  userId         String
+  date           DateTime    @db.Date
+  amount         Int // 원 단위, 지출은 양수
+  merchant       String
+  memo           String?
+  categoryId     String?
+  type           ExpenseType @default(VARIABLE)
+  source         TxSource    @default(MANUAL)
+  subscriptionId String?
+  isSample       Boolean     @default(false)
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category     Category?     @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  subscription Subscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+
+  @@index([userId, date])
+  @@index([userId, categoryId])
+}
+
+model Subscription {
+  id              String       @id @default(cuid())
+  userId          String
+  name            String
+  amount          Int
+  cycle           BillingCycle @default(MONTHLY)
+  nextBillingDate DateTime     @db.Date
+  categoryId      String?
+  lastUsedAt      DateTime?    @db.Date
+  memo            String?
+  isActive        Boolean      @default(true)
+  autoRecord      Boolean      @default(true) // 결제일이 지나면 소비 내역에 고정비로 자동 기록
+  isSample        Boolean      @default(false)
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category     Category?     @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  transactions Transaction[]
+
+  @@index([userId])
+}
+
+model SavingGoal {
+  id           String   @id @default(cuid())
+  userId       String
+  month        String // "YYYY-MM"
+  targetAmount Int // 이번 달 지출 상한(예산)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, month])
+}
+
+model AiReport {
+  id        String     @id @default(cuid())
+  userId    String
+  month     String // "YYYY-MM"
+  kind      ReportKind
+  result    Json
+  model     String
+  createdAt DateTime   @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, month, kind])
+}
