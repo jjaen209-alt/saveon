@@ -25,10 +25,25 @@ const KEYWORDS: Record<string, string[]> = {
   "의료·건강": ["병원", "의원", "약국", "치과", "한의원", "안과"],
 };
 
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** 짧은 영문 키워드(cu, kt 등)는 단어 중간(예: scuba, pakt)에서 일치하지 않도록 경계를 요구한다 */
+function matches(merchantLower: string, word: string): boolean {
+  const w = word.toLowerCase();
+  if (/^[a-z0-9+ ]+$/.test(w) && w.length <= 3) {
+    return new RegExp(`(^|[^a-z0-9])${escapeRe(w)}($|[^a-z0-9])`).test(merchantLower);
+  }
+  return merchantLower.includes(w);
+}
+
+/** 일치하는 키워드 중 가장 긴(=가장 구체적인) 키워드의 카테고리를 고른다 (예: '쿠팡플레이' > '쿠팡') */
 export function guessCategoryName(merchant: string): string | null {
   const m = merchant.toLowerCase();
+  let best: { cat: string; len: number } | null = null;
   for (const [cat, words] of Object.entries(KEYWORDS)) {
-    if (words.some((w) => m.includes(w.toLowerCase()))) return cat;
+    for (const w of words) {
+      if (matches(m, w) && (!best || w.length > best.len)) best = { cat, len: w.length };
+    }
   }
-  return null;
+  return best?.cat ?? null;
 }
