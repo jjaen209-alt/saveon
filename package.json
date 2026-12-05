@@ -13,7 +13,7 @@
     "db:dev": "prisma dev -n saveon --detach",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
-    "db:seed": "tsx prisma/seed.ts",
+    "db:seed": "tsx --conditions=react-server prisma/seed.ts",
     "db:studio": "prisma studio",
     "test": "vitest run",
     "check": "node scripts/check.mjs",
