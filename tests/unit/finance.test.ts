@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildFinanceContext, computeMetrics } from "@/lib/ai/finance";
+import { buildFinanceContext, buildSavedProfile, computeMetrics } from "@/lib/ai/finance";
 
 type Trend = { month: string; total: number; fixed: number; variable: number; count: number };
 const t = (month: string, total: number, fixed = 0): Trend => ({ month, total, fixed, variable: total - fixed, count: 1 });
@@ -130,5 +130,84 @@ describe("buildFinanceContext", () => {
     expect(json).not.toContain("subscriptionIds");
     expect(json).not.toContain("userId");
     expect(out.wishlist).toEqual([{ itemName: "에어팟", price: 290000 }]);
+  });
+});
+
+describe("buildSavedProfile", () => {
+  const assets = [
+    { kind: "CASH", amount: 1_000_000 },
+    { kind: "SAVINGS", amount: 4_000_000 },
+    { kind: "SAVINGS", amount: 1_000_000 },
+    { kind: "INVESTMENT", amount: 3_000_000 },
+    { kind: "REAL_ESTATE", amount: 1_000_000 },
+  ];
+  const p = buildSavedProfile(3_000_000, assets);
+
+  it("총 자산과 같은 종류의 합계·비중(금액 큰 순)을 계산한다", () => {
+    expect(p.assetsTotal).toBe(10_000_000);
+    expect(p.byKind.map((k) => [k.kind, k.amount, k.sharePercent])).toEqual([
+      ["SAVINGS", 5_000_000, 50],
+      ["INVESTMENT", 3_000_000, 30],
+      ["CASH", 1_000_000, 10],
+      ["REAL_ESTATE", 1_000_000, 10],
+    ]);
+    expect(p.byKind[0].label).toBe("예·적금");
+  });
+  it("바로 쓸 수 있는 자산(liquid)은 현금·입출금 + 예·적금만", () => {
+    expect(p.liquidAssets).toBe(6_000_000);
+  });
+  it("알 수 없는 종류는 기타로, 자산이 없으면 0", () => {
+    expect(buildSavedProfile(null, [{ kind: "WEIRD", amount: 500 }]).byKind[0].kind).toBe("OTHER");
+    expect(buildSavedProfile(null, [])).toEqual({ monthlyIncome: null, assetsTotal: 0, liquidAssets: 0, byKind: [] });
+  });
+});
+
+describe("computeMetrics — 저장된 소득·자산 사용", () => {
+  const saved = buildSavedProfile(3_000_000, [
+    { kind: "SAVINGS", amount: 15_000_000 },
+    { kind: "INVESTMENT", amount: 5_000_000 },
+  ]);
+
+  it("대화에서 말한 값이 없으면 저장된 값을 쓰고 출처를 '저장된 정보'로 표시한다", () => {
+    const m = computeMetrics(analysis(), none, saved);
+    expect(m).toMatchObject({ monthlyIncome: 3_000_000, assets: 20_000_000, assetsCoverMonths: 16, incomeSource: "저장된 정보", assetsSource: "저장된 정보" });
+    expect(m.spendingToIncomePercent).toBe(33.3);
+  });
+  it("대화에서 말한 값이 저장된 값보다 우선하고 출처를 '대화에서 말한 값'으로 표시한다", () => {
+    const m = computeMetrics(analysis(), { monthlyIncome: 5_000_000, assets: 10_000_000 }, saved);
+    expect(m).toMatchObject({ monthlyIncome: 5_000_000, assets: 10_000_000, assetsCoverMonths: 8, incomeSource: "대화에서 말한 값", assetsSource: "대화에서 말한 값" });
+  });
+  it("소득만 말하고 자산은 저장된 값을 쓰는 식으로 항목별로 따로 정한다", () => {
+    const m = computeMetrics(analysis(), { monthlyIncome: 4_000_000, assets: null }, saved);
+    expect([m.incomeSource, m.assetsSource]).toEqual(["대화에서 말한 값", "저장된 정보"]);
+  });
+  it("저장된 정보도 대화도 없으면 출처는 null", () => {
+    const m = computeMetrics(analysis(), none, buildSavedProfile(null, []));
+    expect([m.incomeSource, m.assetsSource, m.assets, m.monthlyIncome]).toEqual([null, null, null, null]);
+  });
+  it("비상금 개월 수 = 현금·예적금 ÷ 월평균 지출 (투자·부동산 제외)", () => {
+    expect(computeMetrics(analysis(), none, saved).emergencyFundMonths).toBe(12); // 1,500만원 ÷ 125만원
+  });
+  it("대화로만 말한 자산은 종류를 모르므로 비상금 개월 수를 계산하지 않는다", () => {
+    expect(computeMetrics(analysis(), { monthlyIncome: null, assets: 20_000_000 }, null).emergencyFundMonths).toBeNull();
+  });
+  it("현금성 자산이 없으면 비상금 개월 수는 null", () => {
+    const p = buildSavedProfile(null, [{ kind: "INVESTMENT", amount: 9_000_000 }]);
+    expect(computeMetrics(analysis(), none, p).emergencyFundMonths).toBeNull();
+  });
+});
+
+describe("buildFinanceContext — 저장된 프로필 전달 (개인정보 최소화)", () => {
+  const ctx = { wishlist: [], analysis: { month: "2026-12", isCurrentMonth: true, dayOfMonth: 5, daysInMonth: 31, hasSample: false, summary: { month: "2026-12", total: 1, fixed: 0, variable: 1, count: 1 }, previous: { month: "2026-11", total: 0, fixed: 0, variable: 0, count: 0 }, prevSamePeriod: 0, change: null, projectedTotal: 1, categories: [], trend: [], topMerchants: [], subscriptions: { count: 0, monthlyTotal: 0, items: [], findings: [] }, overspends: [], savings: { subscription: 0, spending: 0, total: 0 }, goal: null } };
+
+  it("자산 이름·메모는 보내지 않고 소득과 종류별 합계만 보낸다", () => {
+    const p = buildSavedProfile(3_000_000, [{ kind: "SAVINGS", amount: 1_000_000 }]);
+    const out = buildFinanceContext(ctx as never, p);
+    expect(out.savedProfile).toEqual({ monthlyIncome: 3_000_000, assetsTotal: 1_000_000, liquidAssets: 1_000_000, byKind: p.byKind });
+    expect(JSON.stringify(out.savedProfile)).not.toMatch(/name|memo|note/i);
+  });
+  it("저장된 정보가 없으면 savedProfile 은 null", () => {
+    expect(buildFinanceContext(ctx as never, buildSavedProfile(null, [])).savedProfile).toBeNull();
+    expect(buildFinanceContext(ctx as never).savedProfile).toBeNull();
   });
 });

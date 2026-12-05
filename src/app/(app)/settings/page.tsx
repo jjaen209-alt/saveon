@@ -6,6 +6,7 @@ import { FlaskConical, Tags, UserX, Plus } from "lucide-react";
 import { PageHeader } from "@/components/app-shell";
 import { useApp } from "@/components/app-context";
 import { Badge, Button, Card, CardHeader, Input, LoadingBlock, useToast } from "@/components/ui";
+import { AssetsCard } from "@/components/assets-card";
 import { api, errorMessage } from "@/lib/client/api";
 
 export default function SettingsPage() {
@@ -55,6 +56,8 @@ export default function SettingsPage() {
             </div>
           </dl>
         </Card>
+
+        <AssetsCard />
 
         <Card>
           <CardHeader

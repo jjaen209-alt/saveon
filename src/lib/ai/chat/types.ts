@@ -10,7 +10,7 @@ import { z } from "zod";
 import type { BaseMessage } from "@langchain/core/messages";
 import type { PurchaseAnalysisResult } from "@/lib/ai/purchase-schema";
 import type { PurchaseContext } from "@/lib/ai/purchase";
-import type { Metrics } from "@/lib/ai/finance";
+import type { Metrics, SavedProfile } from "@/lib/ai/finance";
 
 /** 사용자의 마지막 메시지가 어떤 종류인지 */
 export const INTENTS = ["new_purchase", "spending", "followup", "offtopic"] as const;
@@ -45,7 +45,7 @@ export type AnalyzeInput = { messages: BaseMessage[]; slots: Slots; context: Pur
  * - 테스트 구현: 정해진 값을 돌려주는 가짜(fake) → API 비용 없이 그래프 흐름만 검증
  */
 /** 소비 상담 답변 노드의 입력 */
-export type AnswerInput = { messages: BaseMessage[]; slots: Slots; context: PurchaseContext; metrics: Metrics };
+export type AnswerInput = { messages: BaseMessage[]; slots: Slots; context: PurchaseContext; metrics: Metrics; profile: SavedProfile | null };
 
 export interface ChatLLM {
   classify(input: { messages: BaseMessage[]; lastAnalysis: PurchaseAnalysisResult | null }): Promise<ClassifyResult>;

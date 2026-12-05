@@ -147,13 +147,13 @@ export function createChatLLM(): ChatLLM {
     },
 
     /** [소비 상담] 소비 데이터 + 코드로 계산한 지표(metrics)를 근거로 자유 형식 답변 */
-    async answer({ messages, slots, context, metrics }: AnswerInput): Promise<string> {
+    async answer({ messages, slots, context, metrics, profile }: AnswerInput): Promise<string> {
       const chain = promptTemplate.pipe(getChatModel({ maxTokens: 1500, effort: "medium" }));
       const res = await chain.invoke({
         system: FINANCE_SYSTEM_PROMPT,
         history: messages,
         task: `<spending_data>
-${JSON.stringify(buildFinanceContext(context))}
+${JSON.stringify(buildFinanceContext(context, profile))}
 </spending_data>
 
 <metrics>

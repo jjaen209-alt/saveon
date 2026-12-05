@@ -16,6 +16,7 @@ import { buildMonthAnalysis } from "@/lib/server/data";
 import { serializePurchase } from "@/lib/server/serialize";
 import { AI_MODEL, toAiApiError } from "@/lib/ai/claude";
 import { buildChatGraph } from "@/lib/ai/chat/graph";
+import { buildSavedProfile } from "@/lib/ai/finance";
 import { createChatLLM } from "@/lib/ai/chat/llm";
 import type { PurchaseAnalysisResult } from "@/lib/ai/purchase-schema";
 import type { ChatLLM } from "@/lib/ai/chat/types";
@@ -48,6 +49,13 @@ export async function runChat(args: { userId: string; threadId?: string | null; 
     : null;
   const lastAnalysis = (lastCard?.purchase?.result as PurchaseAnalysisResult | undefined) ?? null;
 
+  // 2b) 설정에 저장된 소득·자산 (소비 상담의 자산 대비 비교, 구매 분석의 예산 부담 판단에 사용)
+  const [owner, savedAssets] = await Promise.all([
+    prisma.user.findUnique({ where: { id: userId }, select: { monthlyIncome: true } }),
+    prisma.asset.findMany({ where: { userId }, select: { kind: true, amount: true } }),
+  ]);
+  const profile = buildSavedProfile(owner?.monthlyIncome ?? null, savedAssets);
+
   // 3) 그래프 준비: 바깥세상(DB)과 만나는 부분을 여기서 연결한다
   const graph = buildChatGraph({
     llm: args.llm ?? createChatLLM(),
@@ -79,7 +87,7 @@ export async function runChat(args: { userId: string; threadId?: string | null; 
   // 4) 실행 (이번 사용자 메시지를 대화 끝에 붙여 입력)
   let out;
   try {
-    out = await graph.invoke({ messages: [...toLangChainMessages([...recent].reverse()), new HumanMessage(text)], lastAnalysis });
+    out = await graph.invoke({ messages: [...toLangChainMessages([...recent].reverse()), new HumanMessage(text)], lastAnalysis, profile });
   } catch (err) {
     throw toAiApiError(err);
   }

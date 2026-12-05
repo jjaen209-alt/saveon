@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { csvImportSchema, goalSchema, loginSchema, signupSchema, subscriptionSchema, transactionQuerySchema, transactionSchema } from "@/lib/validators";
+import { MAX_MONEY, assetSchema, assetUpdateSchema, csvImportSchema, goalSchema, profileSchema, loginSchema, signupSchema, subscriptionSchema, transactionQuerySchema, transactionSchema } from "@/lib/validators";
 
 const validTx = { date: "2026-12-05", amount: 12000, merchant: "스타벅스" };
 
@@ -83,5 +83,38 @@ describe("csvImportSchema", () => {
   });
   it("skipDuplicates 기본값 true", () => {
     expect(csvImportSchema.parse({ rows: [row] }).skipDuplicates).toBe(true);
+  });
+});
+
+describe("assetSchema / profileSchema", () => {
+  it("유효한 자산을 통과시키고 종류 기본값은 현금", () => {
+    expect(assetSchema.parse({ name: " 국민은행 적금 ", kind: "SAVINGS", amount: "5000000" })).toEqual({ name: "국민은행 적금", kind: "SAVINGS", amount: 5_000_000 });
+    expect(assetSchema.parse({ name: "지갑", amount: 10000 }).kind).toBe("CASH");
+  });
+  it.each([
+    ["이름 없음", { name: "  ", amount: 1000 }],
+    ["이름이 너무 김", { name: "가".repeat(51), amount: 1000 }],
+    ["0원", { name: "a", amount: 0 }],
+    ["음수", { name: "a", amount: -5 }],
+    ["소수", { name: "a", amount: 10.5 }],
+    ["20억 초과(DB 정수 한도 보호)", { name: "a", amount: MAX_MONEY + 1 }],
+    ["숫자 아님", { name: "a", amount: "abc" }],
+    ["허용되지 않은 종류", { name: "a", amount: 1000, kind: "CRYPTO" }],
+  ])("거부: %s", (_n, input) => {
+    expect(assetSchema.safeParse(input).success).toBe(false);
+  });
+  it("20억원은 허용", () => {
+    expect(assetSchema.safeParse({ name: "a", amount: MAX_MONEY }).success).toBe(true);
+  });
+  it("수정은 일부 필드만 허용하되 값 규칙은 동일", () => {
+    expect(assetUpdateSchema.safeParse({ amount: 3000 }).success).toBe(true);
+    expect(assetUpdateSchema.safeParse({ amount: 0 }).success).toBe(false);
+    expect(assetUpdateSchema.safeParse({}).success).toBe(true);
+  });
+  it("월 소득: 양수 정수 또는 null(삭제)", () => {
+    expect(profileSchema.parse({ monthlyIncome: "3000000" }).monthlyIncome).toBe(3_000_000);
+    expect(profileSchema.parse({ monthlyIncome: null }).monthlyIncome).toBeNull();
+    for (const bad of [0, -1, 1.5, MAX_MONEY + 1, "abc"]) expect(profileSchema.safeParse({ monthlyIncome: bad }).success).toBe(false);
+    expect(profileSchema.safeParse({}).success).toBe(false);
   });
 });

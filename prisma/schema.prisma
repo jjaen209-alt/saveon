@@ -38,6 +38,7 @@ model User {
   name         String
   passwordHash String
   isDemo       Boolean  @default(false)
+  monthlyIncome Int? // 소비 상담에 쓰는 월 소득(원). 설정에서 입력
   createdAt    DateTime @default(now())
 
   categories    Category[]
@@ -48,6 +49,7 @@ model User {
   purchases     PurchaseAnalysis[]
   chatThreads   ChatThread[]
   chatMessages  ChatMessage[]
+  assets        Asset[]
 }
 
 model Category {
@@ -201,4 +203,27 @@ model ChatMessage {
 
   @@index([threadId, createdAt])
   @@index([userId, createdAt])
+}
+
+enum AssetKind {
+  CASH // 현금·입출금 통장
+  SAVINGS // 예·적금
+  INVESTMENT // 주식·펀드·코인 등 투자
+  REAL_ESTATE // 부동산·보증금
+  OTHER
+}
+
+// 사용자가 직접 입력하는 보유 자산 (소비 상담의 자산 대비 비교에 사용)
+model Asset {
+  id        String    @id @default(cuid())
+  userId    String
+  name      String
+  kind      AssetKind @default(CASH)
+  amount    Int // 원
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
 }

@@ -39,6 +39,9 @@ import * as purOne from "@/app/api/purchases/[id]/route";
 import * as chat from "@/app/api/chat/route";
 import * as threadList from "@/app/api/chat/threads/route";
 import * as threadOne from "@/app/api/chat/threads/[id]/route";
+import * as assetList from "@/app/api/assets/route";
+import * as assetOne from "@/app/api/assets/[id]/route";
+import * as profile from "@/app/api/profile/route";
 import * as goals from "@/app/api/goals/route";
 import * as cats from "@/app/api/categories/route";
 import * as dash from "@/app/api/dashboard/route";
@@ -89,7 +92,7 @@ const FAKE_ANALYSIS = {
   suggestedWaitDays: null,
 };
 
-type Fx = { userA: string; userB: string; userC: string; catA: string; txA: string; txSampleA: string; subA: string; purA: string; threadA: string };
+type Fx = { userA: string; userB: string; userC: string; catA: string; txA: string; txSampleA: string; subA: string; purA: string; threadA: string; assetA: string };
 const fx = {} as Fx;
 
 async function makeUser(label: string) {
@@ -116,6 +119,9 @@ describe.skipIf(!dbCheck.ok)("권한 검사: 사용자 간 데이터 격리", ()
       data: { userId: fx.userA, input: "A의 구매 문의", itemName: "A상품", price: 100000, verdict: "보류", result: FAKE_ANALYSIS, model: "test" },
     });
     fx.purA = pur.id;
+    const asset = await prisma.asset.create({ data: { userId: fx.userA, name: "A의 비밀 적금", kind: "SAVINGS", amount: 7_777_000 } });
+    fx.assetA = asset.id;
+    await prisma.user.update({ where: { id: fx.userA }, data: { monthlyIncome: 4_321_000 } });
     const thread = await prisma.chatThread.create({ data: { userId: fx.userA, title: "A의 비공개 대화" } });
     fx.threadA = thread.id;
     await prisma.chatMessage.createMany({
@@ -165,6 +171,11 @@ describe.skipIf(!dbCheck.ok)("권한 검사: 사용자 간 데이터 격리", ()
       ["GET 대화 목록", threadList.GET, "GET", "/api/chat/threads"],
       ["GET 대화 내용", threadOne.GET, "GET", "/api/chat/threads/x", { params: { id: "x" } }],
       ["DELETE 대화", threadOne.DELETE, "DELETE", "/api/chat/threads/x", { params: { id: "x" } }],
+      ["GET 자산", assetList.GET, "GET", "/api/assets"],
+      ["POST 자산", assetList.POST, "POST", "/api/assets", { body: { name: "x", amount: 1000 } }],
+      ["PATCH 자산", assetOne.PATCH, "PATCH", "/api/assets/x", { body: { amount: 1000 }, params: { id: "x" } }],
+      ["DELETE 자산", assetOne.DELETE, "DELETE", "/api/assets/x", { params: { id: "x" } }],
+      ["PUT 월 소득", profile.PUT, "PUT", "/api/profile", { body: { monthlyIncome: 1000 } }],
       ["GET 목표", goals.GET, "GET", "/api/goals"],
       ["PUT 목표", goals.PUT, "PUT", "/api/goals", { body: { month: "2026-12", targetAmount: 1000 } }],
       ["DELETE 목표", goals.DELETE, "DELETE", `/api/goals?month=${month}`],
@@ -531,6 +542,7 @@ describe.skipIf(!dbCheck.ok)("권한 검사: 사용자 간 데이터 격리", ()
       expect(r.status).toBeGreaterThanOrEqual(500);
       expect(await prisma.chatThread.count({ where: { userId: fx.userC } })).toBe(0);
       expect(await prisma.chatMessage.count({ where: { userId: fx.userC } })).toBe(0);
+      expect(await prisma.asset.count({ where: { userId: fx.userC } })).toBe(0); // 자산도 함께 삭제
       expect(await prisma.purchaseAnalysis.count({ where: { userId: fx.userC } })).toBe(before);
     });
 
@@ -543,6 +555,109 @@ describe.skipIf(!dbCheck.ok)("권한 검사: 사용자 간 데이터 격리", ()
       expect(del.status).toBe(200);
       expect(await prisma.chatThread.count({ where: { id: r.body.threadId } })).toBe(0);
       expect(await prisma.purchaseAnalysis.count({ where: { id: purchaseId } })).toBe(1);
+    });
+  });
+
+  // ───────────────────────────── 자산 · 소득 ─────────────────────────────
+  describe("자산 · 소득 (민감 정보)", () => {
+    it("소유자는 자신의 자산·소득과 종류별 합계를 조회할 수 있다 (기준선)", async () => {
+      as(fx.userA);
+      const r = await call(assetList.GET, "GET", "/api/assets");
+      expect(r.status).toBe(200);
+      expect(r.body.items.map((i: { id: string }) => i.id)).toContain(fx.assetA);
+      expect(r.body.profile).toMatchObject({ monthlyIncome: 4_321_000, assetsTotal: 7_777_000, liquidAssets: 7_777_000 });
+    });
+
+    it("다른 사용자의 목록·합계·소득에 A 의 자산과 소득이 보이지 않는다", async () => {
+      as(fx.userB);
+      await prisma.asset.deleteMany({ where: { userId: fx.userB } });
+      await prisma.user.update({ where: { id: fx.userB }, data: { monthlyIncome: null } });
+      const r = await call(assetList.GET, "GET", "/api/assets");
+      expect(r.status).toBe(200);
+      expect(r.body.items).toEqual([]);
+      expect(r.body.profile).toMatchObject({ monthlyIncome: null, assetsTotal: 0, liquidAssets: 0, byKind: [] });
+      const text = JSON.stringify(r.body);
+      for (const secret of ["A의 비밀 적금", "7777000", "4321000"]) expect(text).not.toContain(secret);
+    });
+
+    it("다른 사용자는 수정·삭제할 수 없다 (404, 데이터 불변)", async () => {
+      as(fx.userB);
+      const patch = await call(assetOne.PATCH, "PATCH", `/api/assets/${fx.assetA}`, { body: { amount: 1, name: "해킹" }, params: { id: fx.assetA } });
+      const del = await call(assetOne.DELETE, "DELETE", `/api/assets/${fx.assetA}`, { params: { id: fx.assetA } });
+      expect([patch.status, del.status]).toEqual([404, 404]);
+      expect(await prisma.asset.findUnique({ where: { id: fx.assetA } })).toMatchObject({ name: "A의 비밀 적금", amount: 7_777_000, userId: fx.userA });
+    });
+
+    it("존재하지 않는 id 와 남의 id 의 응답이 같아 존재 여부를 알 수 없다", async () => {
+      as(fx.userB);
+      const other = await call(assetOne.DELETE, "DELETE", `/api/assets/${fx.assetA}`, { params: { id: fx.assetA } });
+      const none = await call(assetOne.DELETE, "DELETE", `/api/assets/nonexistent`, { params: { id: "nonexistent" } });
+      expect(other).toEqual(none);
+    });
+
+    it("요청 본문의 userId 는 무시되고 본인 소유로 저장된다", async () => {
+      as(fx.userB);
+      const r = await call(assetList.POST, "POST", "/api/assets", { body: { name: "B의 통장", kind: "CASH", amount: 2_000_000, userId: fx.userA } });
+      expect(r.status).toBe(201);
+      expect(await prisma.asset.findUnique({ where: { id: r.body.item.id } })).toMatchObject({ userId: fx.userB });
+      expect(await prisma.asset.count({ where: { userId: fx.userA } })).toBe(1);
+    });
+
+    it("월 소득 저장은 본인 것만 바꾼다 (A 의 소득은 그대로), null 이면 삭제", async () => {
+      as(fx.userB);
+      expect((await call(profile.PUT, "PUT", "/api/profile", { body: { monthlyIncome: 1_000_000, userId: fx.userA } })).status).toBe(200);
+      expect((await prisma.user.findUnique({ where: { id: fx.userA } }))?.monthlyIncome).toBe(4_321_000);
+      expect((await prisma.user.findUnique({ where: { id: fx.userB } }))?.monthlyIncome).toBe(1_000_000);
+      expect((await call(profile.PUT, "PUT", "/api/profile", { body: { monthlyIncome: null } })).body.monthlyIncome).toBeNull();
+      await call(profile.PUT, "PUT", "/api/profile", { body: { monthlyIncome: 1_000_000 } });
+    });
+
+    it("입력 검증: 0원·음수·20억 초과·이름 없음·잘못된 종류는 400", async () => {
+      as(fx.userC);
+      const bad = [{ name: "a", amount: 0 }, { name: "a", amount: -1 }, { name: "a", amount: 2_000_000_001 }, { name: " ", amount: 1000 }, { name: "a", amount: 1000, kind: "CRYPTO" }];
+      for (const b of bad) expect((await call(assetList.POST, "POST", "/api/assets", { body: b })).status, JSON.stringify(b)).toBe(400);
+      expect((await call(profile.PUT, "PUT", "/api/profile", { body: { monthlyIncome: 0 } })).status).toBe(400);
+      expect((await call(assetList.POST, "POST", "/api/assets", { rawBody: "{not json" })).status).toBe(400);
+    });
+
+    it("자산은 사용자당 최대 30개 (사용자별로 따로 계산)", async () => {
+      as(fx.userC);
+      await prisma.asset.deleteMany({ where: { userId: fx.userC } });
+      await prisma.asset.createMany({ data: Array.from({ length: 30 }, (_, i) => ({ userId: fx.userC, name: `자산${i}`, kind: "CASH" as const, amount: 1000 })) });
+      const over = await call(assetList.POST, "POST", "/api/assets", { body: { name: "31번째", amount: 1000 } });
+      expect(over.status).toBe(400);
+      expect(over.body.error).toContain("30");
+      as(fx.userB);
+      expect((await call(assetList.POST, "POST", "/api/assets", { body: { name: "B 추가", amount: 1000 } })).status).toBe(201);
+      await prisma.asset.deleteMany({ where: { userId: fx.userC } });
+    });
+
+    it("소비 상담 AI 에는 본인의 소득·종류별 합계만 전달되고, 자산 이름과 다른 사용자의 값은 전달되지 않는다", async () => {
+      as(fx.userB);
+      await prisma.asset.deleteMany({ where: { userId: fx.userB } });
+      await prisma.user.update({ where: { id: fx.userB }, data: { monthlyIncome: 1_000_000 } });
+      await call(assetList.POST, "POST", "/api/assets", { body: { name: "B의 비밀 통장", kind: "CASH", amount: 2_000_000 } });
+      await prisma.chatThread.deleteMany({ where: { userId: fx.userB } });
+      fakeLlm.classify.mockResolvedValue({
+        intent: "spending",
+        slots: { itemName: null, price: null, priceUnknown: false, reason: null, ownedItems: null, monthlyIncome: null, assets: null },
+        question: null,
+      });
+      const r = await call(chat.POST, "POST", "/api/chat", { body: { text: "내 자산으로 몇 달 버틸 수 있어?" } });
+      expect(r.status).toBe(201);
+      const arg = fakeLlm.answer.mock.calls[0][0];
+      expect(arg.profile).toMatchObject({ monthlyIncome: 1_000_000, assetsTotal: 2_000_000, liquidAssets: 2_000_000 });
+      expect(arg.metrics).toMatchObject({ assets: 2_000_000, assetsSource: "저장된 정보", monthlyIncome: 1_000_000, incomeSource: "저장된 정보" });
+      const sent = JSON.stringify(arg);
+      for (const secret of ["A의 비밀 적금", "B의 비밀 통장", "7777000", "4321000"]) expect(sent, secret).not.toContain(secret);
+    });
+
+    it("구매 분석에도 본인의 저장된 월 소득만 쓰인다 (대화에서 말하지 않은 경우)", async () => {
+      as(fx.userB);
+      await prisma.chatThread.deleteMany({ where: { userId: fx.userB } });
+      const r = await call(chat.POST, "POST", "/api/chat", { body: { text: "노트북 80만원 살까 말까" } });
+      expect(r.status).toBe(201);
+      expect(fakeLlm.analyze.mock.calls[0][0].slots.monthlyIncome).toBe(1_000_000); // A 의 4,321,000 이 아님
     });
   });
 
@@ -618,6 +733,7 @@ describe.skipIf(!dbCheck.ok)("권한 검사: 사용자 간 데이터 격리", ()
 
     it("탈퇴는 본인 데이터만 삭제하고 다른 사용자의 데이터는 건드리지 않는다", async () => {
       as(fx.userC);
+      await prisma.asset.create({ data: { userId: fx.userC, name: "탈퇴 전 자산", amount: 5000 } });
       const t = await prisma.chatThread.create({ data: { userId: fx.userC, title: "탈퇴 전 대화" } });
       await prisma.chatMessage.create({ data: { threadId: t.id, userId: fx.userC, role: "USER", content: "탈퇴 전 메시지" } });
       const r = await call(me.DELETE, "DELETE", "/api/me");
@@ -630,6 +746,7 @@ describe.skipIf(!dbCheck.ok)("권한 검사: 사용자 간 데이터 격리", ()
       expect(await prisma.user.count({ where: { id: fx.userA } })).toBe(1);
       expect(await prisma.transaction.count({ where: { userId: fx.userA } })).toBe(2);
       expect(await prisma.subscription.count({ where: { userId: fx.userA } })).toBe(1);
+      expect(await prisma.asset.count({ where: { userId: fx.userA } })).toBe(1); // A 의 자산은 그대로
       expect(await prisma.purchaseAnalysis.count({ where: { userId: fx.userA } })).toBe(1);
     });
 

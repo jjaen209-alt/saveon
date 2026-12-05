@@ -9,6 +9,7 @@ import { HumanMessage } from "@langchain/core/messages";
 import { MAX_ANALYZE_ATTEMPTS, buildChatGraph, missingSlots, routeAfterAnalyze, routeAfterClassify, routeAfterContext, type ChatGraphStateType } from "@/lib/ai/chat/graph";
 import { OutputValidationError, type AnalyzeInput, type AnswerInput, type ClassifyResult, type GraphDeps, type ChatLLM, type Slots } from "@/lib/ai/chat/types";
 import type { PurchaseAnalysisResult } from "@/lib/ai/purchase-schema";
+import { buildSavedProfile, type SavedProfile } from "@/lib/ai/finance";
 
 const slots = (over: Partial<Slots> = {}): Slots => ({ itemName: null, price: null, priceUnknown: false, reason: null, ownedItems: null, monthlyIncome: null, assets: null, ...over });
 
@@ -54,8 +55,8 @@ function setup(classify: Partial<ClassifyResult> & { slots: Slots }) {
   return { llm, deps, graph: buildChatGraph(deps) };
 }
 
-const run = (graph: ReturnType<typeof buildChatGraph>, text: string, lastAnalysis: PurchaseAnalysisResult | null = null) =>
-  graph.invoke({ messages: [new HumanMessage(text)], lastAnalysis });
+const run = (graph: ReturnType<typeof buildChatGraph>, text: string, lastAnalysis: PurchaseAnalysisResult | null = null, profile: SavedProfile | null = null) =>
+  graph.invoke({ messages: [new HumanMessage(text)], lastAnalysis, profile });
 
 describe("정보가 부족하면 되묻는다 (ask)", () => {
   it("상품명이 없으면 LLM 이 만든 질문으로 되묻고, 분석·저장은 하지 않는다", async () => {
@@ -162,6 +163,43 @@ describe("소비·자산 상담 경로 (spending)", () => {
     const { graph, llm } = setup({ intent: "spending", slots: slots() });
     llm.answer.mockRejectedValue(new Error("boom"));
     await expect(run(graph, "이번 달 얼마 썼어?")).rejects.toThrow("boom");
+  });
+});
+
+describe("설정에 저장된 소득·자산 사용", () => {
+  const saved = buildSavedProfile(3_000_000, [
+    { kind: "SAVINGS", amount: 15_000_000 },
+    { kind: "INVESTMENT", amount: 5_000_000 },
+  ]);
+
+  it("대화에서 말하지 않아도 저장된 값으로 지표를 계산하고, 프로필을 답변 노드에 전달한다", async () => {
+    const { graph, llm } = setup({ intent: "spending", slots: slots() });
+    await run(graph, "자산으로 몇 달 버틸 수 있어?", null, saved);
+    const arg = llm.answer.mock.calls[0][0];
+    expect(arg.metrics).toMatchObject({ assets: 20_000_000, assetsCoverMonths: 16, assetsSource: "저장된 정보", monthlyIncome: 3_000_000, incomeSource: "저장된 정보" });
+    expect(arg.profile).toBe(saved);
+  });
+
+  it("대화에서 말한 값이 저장된 값보다 우선한다", async () => {
+    const { graph, llm } = setup({ intent: "spending", slots: slots({ assets: 10_000_000 }) });
+    await run(graph, "자산 1천만원인데 몇 달 버텨?", null, saved);
+    expect(llm.answer.mock.calls[0][0].metrics).toMatchObject({ assets: 10_000_000, assetsCoverMonths: 8, assetsSource: "대화에서 말한 값", incomeSource: "저장된 정보" });
+  });
+
+  it("프로필이 없어도(null) 정상 동작한다", async () => {
+    const { graph, llm } = setup({ intent: "spending", slots: slots() });
+    await run(graph, "이번 달 얼마 썼어?", null, null);
+    expect(llm.answer.mock.calls[0][0].metrics.assetsSource).toBeNull();
+  });
+
+  it("구매 분석에도 저장된 월 소득을 예산 부담 판단용으로 넘긴다 (대화에서 말한 월급이 우선)", async () => {
+    const a = setup({ slots: slots({ itemName: "노트북", price: 800000 }) });
+    await run(a.graph, "노트북 80만원 사도 돼?", null, saved);
+    expect(a.llm.analyze.mock.calls[0][0].slots.monthlyIncome).toBe(3_000_000);
+
+    const b = setup({ slots: slots({ itemName: "노트북", price: 800000, monthlyIncome: 2_000_000 }) });
+    await run(b.graph, "월급 200만원인데 노트북 80만원 사도 돼?", null, saved);
+    expect(b.llm.analyze.mock.calls[0][0].slots.monthlyIncome).toBe(2_000_000);
   });
 });
 

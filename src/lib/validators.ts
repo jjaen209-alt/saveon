@@ -101,3 +101,26 @@ export const csvImportSchema = z.object({
     .max(5000, "한 번에 최대 5,000행까지 가져올 수 있습니다."),
   skipDuplicates: z.boolean().default(true),
 });
+
+// ── 자산·소득 (소비 상담의 자산 대비 비교에 사용) ──
+export const ASSET_KINDS = ["CASH", "SAVINGS", "INVESTMENT", "REAL_ESTATE", "OTHER"] as const;
+export const MAX_ASSETS_PER_USER = 30;
+// DB 정수 칼럼(Int) 한도(약 21억)보다 작게 제한
+export const MAX_MONEY = 2_000_000_000;
+
+const money = z.coerce
+  .number({ message: "금액은 숫자여야 합니다." })
+  .int("금액은 원 단위 정수여야 합니다.")
+  .min(1, "금액은 1원 이상이어야 합니다.")
+  .max(MAX_MONEY, "금액은 20억원 이하로 입력해주세요.");
+
+export const assetSchema = z.object({
+  name: z.string().trim().min(1, "자산 이름을 입력해주세요.").max(50, "이름은 50자 이내로 입력해주세요."),
+  kind: z.enum(ASSET_KINDS).default("CASH"),
+  amount: money,
+});
+export const assetUpdateSchema = assetSchema.partial();
+
+export const profileSchema = z.object({
+  monthlyIncome: money.nullable(),
+});

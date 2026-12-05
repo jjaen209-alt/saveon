@@ -29,7 +29,7 @@ import { Annotation, END, START, StateGraph, messagesStateReducer } from "@langc
 import type { BaseMessage } from "@langchain/core/messages";
 import { extractKrwPrice, type PurchaseAnalysisResult } from "@/lib/ai/purchase-schema";
 import type { PurchaseContext } from "@/lib/ai/purchase";
-import type { Metrics } from "@/lib/ai/finance";
+import type { Metrics, SavedProfile } from "@/lib/ai/finance";
 import { computeMetrics } from "@/lib/ai/finance";
 import { OutputValidationError, type GraphDeps, type Intent, type Slots } from "@/lib/ai/chat/types";
 import { won } from "@/lib/format";
@@ -45,6 +45,7 @@ export const ChatGraphState = Annotation.Root({
   // 입력
   messages: Annotation<BaseMessage[]>({ reducer: messagesStateReducer, default: () => [] }), // 대화 기록
   lastAnalysis: lastValue<PurchaseAnalysisResult | null>(null), // 이 대화방의 직전 분석 결과 (후속 질문용)
+  profile: lastValue<SavedProfile | null>(null), // 설정에 저장된 소득·자산 (없으면 null)
 
   // 작업 중 메모
   intent: lastValue<Intent | null>(null),
@@ -127,13 +128,14 @@ export function buildChatGraph(deps: GraphDeps) {
 
       /** [3a] compute_metrics — 지표 계산: 월평균 지출, 소득 대비 지출 비율, 자산으로 버틸 개월 수 (LLM 없음 — 계산은 코드가 한다) */
       .addNode("compute_metrics", async (state) => ({
-        metrics: computeMetrics(state.context!.analysis, { monthlyIncome: state.slots?.monthlyIncome ?? null, assets: state.slots?.assets ?? null }),
+        // 대화에서 말한 값이 있으면 그것을, 없으면 설정에 저장된 소득·자산을 쓴다
+        metrics: computeMetrics(state.context!.analysis, { monthlyIncome: state.slots?.monthlyIncome ?? null, assets: state.slots?.assets ?? null }, state.profile),
         trace: ["compute_metrics"],
       }))
 
       /** [3b] 소비 상담 답변: 소비 데이터 + 계산된 지표를 근거로 자유 형식 답변 (LLM 1회) */
       .addNode("answer", async (state) => {
-        const reply = await llm.answer({ messages: state.messages, slots: state.slots!, context: state.context!, metrics: state.metrics! });
+        const reply = await llm.answer({ messages: state.messages, slots: state.slots!, context: state.context!, metrics: state.metrics!, profile: state.profile });
         return { reply, trace: ["answer"] };
       })
 
@@ -141,7 +143,9 @@ export function buildChatGraph(deps: GraphDeps) {
       .addNode("analyze", async (state) => {
         const attempts = state.attempts + 1;
         try {
-          const analysis = await llm.analyze({ messages: state.messages, slots: state.slots!, context: state.context! });
+          // 구매 분석의 '예산 부담' 판단에도 저장된 월 소득을 쓴다 (대화에서 말한 월급이 있으면 그것이 우선)
+          const slots = { ...state.slots!, monthlyIncome: state.slots!.monthlyIncome ?? state.profile?.monthlyIncome ?? null };
+          const analysis = await llm.analyze({ messages: state.messages, slots, context: state.context! });
           return { analysis, attempts, trace: [`analyze#${attempts}`] };
         } catch (e) {
           if (e instanceof OutputValidationError) return { analysis: null, attempts, trace: [`analyze#${attempts}(형식 오류)`] };

@@ -190,7 +190,7 @@ export function ConsultChat({ onChanged }: { onChanged: () => void }) {
           ) : (
             <>
               <Bubble role="ASSISTANT">
-                안녕하세요! 소비 상담 챗봇이에요 💬 이번 달 지출 현황, 지난달과 비교, 구독·절약 방법, 월급이나 자산 대비 소비, 사고 싶은 물건이 괜찮은지까지 편하게 물어보세요. 월급이나 자산을 알려주시면 그에 맞춰 비교해 드려요.
+                안녕하세요! 소비 상담 챗봇이에요 💬 이번 달 지출 현황, 지난달과 비교, 구독·절약 방법, 월급이나 자산 대비 소비, 사고 싶은 물건이 괜찮은지까지 편하게 물어보세요. 월급·자산은 설정의 자산·소득 카드에 등록해 두면 자동으로 반영하고, 대화로 알려주셔도 돼요.
               </Bubble>
               {messages.length === 0 && (
                 <div className="flex flex-wrap gap-2 pl-10">
@@ -267,7 +267,7 @@ export function ConsultChat({ onChanged }: { onChanged: () => void }) {
             </Button>
           </div>
           <p className="mt-1.5 flex items-center gap-1 text-[11px] text-muted">
-            <ShieldCheck className="size-3" /> 대화 내용과 소비 요약(합계·예산 등)만 AI에 전달됩니다. 자산·월급은 대화로 알려주신 값만 쓰며 저장되지 않아요 · {input.length}/{MAX_PURCHASE_INPUT}
+            <ShieldCheck className="size-3" /> 대화 내용과 소비 요약(합계·예산 등)만 AI에 전달됩니다. 등록한 자산은 이름 없이 종류별 합계만 전달돼요 · {input.length}/{MAX_PURCHASE_INPUT}
           </p>
         </form>
       </section>

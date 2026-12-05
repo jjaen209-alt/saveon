@@ -81,3 +81,7 @@ export function serializeSub(s: {
     isSample: s.isSample,
   };
 }
+
+export function serializeAsset(a: { id: string; name: string; kind: string; amount: number; updatedAt: Date }) {
+  return { id: a.id, name: a.name, kind: a.kind, amount: a.amount, updatedAt: a.updatedAt.toISOString() };
+}
